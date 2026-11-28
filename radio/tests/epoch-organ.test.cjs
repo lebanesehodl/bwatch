@@ -90,6 +90,11 @@ test('a debut waits for sign-off, sounds for three seconds, then explicitly move
   p.run('harm.next=0;harmonyTick(starts+1,1)');assert.equal(p.run('curChord'),'Gm6');
   p.run('ctx.currentTime=ends;updateOrganIntro(ends);harmonyTick(ends,0)');assert.equal(p.run('curChord'),'Dmaj9');assert.equal(p.run('organIntro'),null);assert.equal(p.run('organIntroUntil'),0);assert.equal(p.run('harm.next'),p.run('ends+harmPeriod()'));
 });
+test('the first normal history step advances past the resumed chord instead of holding it a second time',async()=>{
+  const p=page();audio(p);p.run(`playing=true;remember('Bm11',[],979775,0);curChord='Bm11';chain=[{height:979776,time:Date.now()-60000,hash:'a'.repeat(64),tx:3000}];lastIdx=-1`);await p.run('fireBlock(0,100)');
+  p.run('ctx.currentTime=organIntro.at;updateOrganIntro(ctx.currentTime);ctx.currentTime=organIntroUntil;updateOrganIntro(ctx.currentTime)');assert.equal(p.run('curChord'),'Bm11');
+  p.run('ctx.currentTime=harm.next;harmonyTick(ctx.currentTime,1)');assert.equal(p.run('curChord'),'Gm6');
+});
 test('the pending debut cannot leak out through chord memory under the announcement',async()=>{
   const p=page();audio(p);p.run(`playing=true;remember('Dmaj9',[],979774,0);remember('Bm11',[],979775,1);curChord='Bm11';currentOrgan=1;chain=[{height:979776,time:Date.now(),hash:'a'.repeat(64),tx:3000}];lastIdx=-1`);await p.run('fireBlock(0,100)');
   p.run('harm.next=0;harmonyTick(101,1)');assert.notEqual(p.run('curChord'),'Gm6');assert.equal(p.run('organIntro.started'),false);assert.equal(p.run('hist.at(-1).chord'),'Gm6','the new colour remains the block\'s stored home');

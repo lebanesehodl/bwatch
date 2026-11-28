@@ -954,6 +954,7 @@ function remember(chord,notes,height,organ=0){hist.push({chord,notes,height,orga
 function harmPeriod(){
   if(st==="lofi") return 8*60/lofi.bpm; if(st==="night") return 8*60/night.bpm;
   if(st==="beats") return 8*60/beat.bpm; if(st==="downstroke") return 16*60/rock.bpm; return 9}
+function harmonyWindow(ten,pool=hist){const k=Math.max(1,Math.min(pool.length,1+Math.ceil(ten*1.5*(pool.length-1))));return pool.slice(-k)}
 function setChord(ch,now,fromHeight,organ=0,fade=3){
   if(ch!==curChord||(st==="shortwave"&&organ!==currentOrgan)){curChord=ch;currentOrgan=organ;
     if(PADS[st]){if(st==="shortwave"&&fade<3)shortenOrganTails(now,fade);if(pad)pad.stop(now,fade);pad=makePad(ch,st,now,organ,fade)}
@@ -983,7 +984,7 @@ function updateOrganIntro(now){
     clearOrganIntro();
     // Never replay a missed spotlight late. A heard debut explicitly resolves away, without another home hold.
     if(intro.started)setChord(intro.resume.chord,now,intro.resume.height,intro.resume.organ,ORGAN_INTRO_FADE);
-    harm.next=now+harmPeriod();harm.pos=-1;return;
+    harm.next=now+harmPeriod();harm.pos=harmonyWindow(tensionOf(waitMin())).findIndex(it=>it.height===intro.resume.height);return;
   }
   if(now>=intro.at&&!intro.started){setChord(intro.chord,now,null,intro.organ,ORGAN_INTRO_FADE);intro.started=true}
 }
@@ -993,7 +994,7 @@ function harmonyTick(now,ten){
   if(now<harm.next||organIntroActive(now)) return;
   // The pending debut must not leak into the accompaniment before its short spotlight.
   const pool=organIntro&&!organIntro.started?hist.slice(0,-1):hist;if(!pool.length)return;
-  const k=Math.max(1,Math.min(pool.length,1+Math.ceil(ten*1.5*(pool.length-1))));const win=pool.slice(-k);
+  const win=harmonyWindow(ten,pool);
   harm.pos=(harm.pos<0||harm.pos>=win.length-1)?0:harm.pos+1;if(win.length===1)harm.pos=0;
   const it=win[harm.pos],home=pool===hist&&harm.pos===win.length-1;
   setChord(it.chord,now,home?null:it.height,it.organ);
