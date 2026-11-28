@@ -222,7 +222,7 @@ footer a:hover{color:var(--ink)}
           <div><b>Three pips</b><p>Three pips cue the block height, read digit by digit in two groups.</p></div>
           <div><b>Organ</b><p>A faint four-tone chord chosen by the block's hash. The hash also leans toward one of three voicings: midrange, open or upper. The organ moves to it by small steps where it can. While waiting for a new block, it revisits the chords, in their chosen voicings, of up to the last eight blocks. The station's set of chords is finite, so one can come round again.</p></div>
           <div><b>New chords</b><p>Until block 979,776 the station plays eight chords. At that adjustment, and at each of the next fifteen, it adds one that was written in advance: sixteen in all, twenty-four chords by block 1,010,016. Earlier ones stay. After the last, the set stops growing and the station keeps retuning. Recorded blocks from before 979,776 play the original eight.</p></div>
-          <div><b>Retune</b><p>On a difficulty adjustment: a sweep across the band, QSY in Morse, then a new key. When the adjustment adds a chord, the organ holds it through the transmission and for up to eight seconds after sign-off, with the hiss and whistle off. Countdowns to the next adjustment are read out.</p></div>
+          <div><b>Retune</b><p>On a difficulty adjustment: a sweep across the band, QSY in Morse, then a new key. When the adjustment adds a chord, it arrives after the transmission ends. It sounds for about three seconds, then the organ moves back into the progression. The hiss and whistle stay off while it sounds. Countdowns to the next adjustment are read out.</p></div>
           <div><b>Hush</b><p>On a halving: the line dips for a moment, QRT in Morse, then the organ sits an octave lower. Countdowns are read out here too.</p></div>
         </div>
         <p class="note">No prices anywhere in the music. Blocks and transactions only.</p>
@@ -379,6 +379,7 @@ const NEXT={"Dmaj9":["Bm11","Gmaj7#11","Em9","D/F#","Cmaj9"],"Bm11":["Gmaj7#11",
 // One authored colour unlocks per later epoch. After this finite score ends, keep its whole palette;
 // key changes continue, but no existing chord is silently relabelled as a new addition.
 const ORGAN_BASE_EPOCH=485,ORGAN_BASE_NAMES=Object.keys(CH);
+const ORGAN_INTRO_SECONDS=3,ORGAN_INTRO_FADE=0.5;
 const ORGAN_VOICES={
   "Dmaj9":[[62,66,73,76],[62,73,76,78],[66,73,74,76]],
   "Bm11":[[59,62,69,76],[59,69,74,76],[62,69,71,76]],
@@ -445,7 +446,7 @@ function motif(by,chord){
   return out}
 
 // ---------- audio graph ----------
-let ctx=null,out=null,bus=null,noise=null,brown=null;
+let ctx=null,out=null,bus=null,noise=null,brown=null,shortwavePads=[];
 // Phones: iOS mutes Web Audio when the ring/silent switch is on, unless the page says it is media playback.
 // Two ways to say it: the Audio Session API (Safari 16.4+), and a silent <audio> element playing in a loop.
 // Both must happen inside the tap. A one-sample buffer also wakes the audio context on older iPhones.
@@ -494,9 +495,9 @@ function octFor(h){return Math.max(-24,Math.min(24,-12*(Math.floor(h/210000)-4))
 function setKeyFor(h){keyShift=keyFor(h);octShift=octFor(h)}
 // ---------- a held chord, with one filter the wait opens ----------
 const PADS={sunday:[380,2600],deep:[180,900],musicbox:[1200,600],shortwave:[900,700],heart:[500,500]};
-function makePad(chord,st,t,organ=0){
+function makePad(chord,st,t,organ=0,fade=3){
   if(!PADS[st]) return null;
-  const T=keyShift+octShift;const bass=CH[chord][0]+T,up=CH[chord][1].map(m=>m+T);const g=ctx.createGain();g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(1,t+3);
+  const T=keyShift+octShift;const bass=CH[chord][0]+T,up=CH[chord][1].map(m=>m+T);const g=ctx.createGain();g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(1,t+fade);
   const f=ctx.createBiquadFilter();f.type="lowpass";f.Q.value=0.6;f.frequency.value=PADS[st][0];f.connect(g);g.connect(bus);
   const oscs=[];const add=(type,freq,det,lvl,dest=f)=>{const o=ctx.createOscillator(),og=ctx.createGain();o.type=type;o.frequency.value=freq;o.detune.value=det;og.gain.value=lvl;o.connect(og);og.connect(dest);o.start(t);oscs.push(o)};
   const notes=[bass,...up];
@@ -508,8 +509,14 @@ function makePad(chord,st,t,organ=0){
   if(st==="heart"){            // a hum: voices through two vowel formants
     const f1=ctx.createBiquadFilter(),f2=ctx.createBiquadFilter();f1.type=f2.type="bandpass";f1.frequency.value=320;f2.frequency.value=820;f1.Q.value=f2.Q.value=4;
     f1.connect(f);f2.connect(f);up.slice(0,3).forEach(m=>{add("sawtooth",mtof(m-12),-3,0.05,f1);add("sawtooth",mtof(m-12),3,0.03,f2)})}
-  return {tension(x,now){f.frequency.setTargetAtTime(PADS[st][0]+PADS[st][1]*Math.pow(x,1.3),now,0.8)},
-    stop(now){g.gain.cancelScheduledValues(now);g.gain.setValueAtTime(g.gain.value,now);g.gain.linearRampToValueAtTime(0,now+3);oscs.forEach(o=>o.stop(now+3.2))}}
+  const control={context:ctx,until:Infinity,tension(x,now){f.frequency.setTargetAtTime(PADS[st][0]+PADS[st][1]*Math.pow(x,1.3),now,0.8)},
+    stop(now,seconds=fade){g.gain.cancelScheduledValues(now);g.gain.setValueAtTime(g.gain.value,now);g.gain.linearRampToValueAtTime(0,now+seconds);oscs.forEach(o=>o.stop(now+seconds+0.2));this.until=now+seconds+0.2}};
+  if(st==="shortwave"){shortwavePads=shortwavePads.filter(p=>p.context===ctx&&p.until>t);shortwavePads.push(control)}
+  return control;
+}
+function shortenOrganTails(now,fade){
+  shortwavePads=shortwavePads.filter(p=>p.context===ctx&&p.until>now);
+  shortwavePads.forEach(p=>{if(p!==pad)p.stop(now,fade)});
 }
 
 // ---------- beds: continuous sounds some stations keep running ----------
@@ -533,7 +540,7 @@ function stopBed(){ if(!bed) return; const now=ctx.currentTime;
   Object.values(bed.gains).forEach(g=>{if(g.gain) g.gain.setTargetAtTime(0,now,0.3)});
   bed.nodes.forEach(n=>{try{n.stop(now+1.5)}catch(e){}}); bed=null}
 function bedTick(ten,rain,now){ if(!bed) return; const G=bed.gains;
-  if(bed.st==="shortwave"){const x=now<organIntroUntil?0:ten;
+  if(bed.st==="shortwave"){const x=organIntroActive(now)?0:ten;
     G.hiss.gain.setTargetAtTime(0.032*x,now,0.5);G.whistle.gain.setTargetAtTime(0.004*x,now,0.5);G.whistleOsc.frequency.setTargetAtTime(900+700*x,now,2)}
   if(bed.st==="nature"){const r=Math.min(1,(rain-1)/10);
     const rec=OBUF.nature&&OBUF.nature.rain;
@@ -914,7 +921,9 @@ const USES_PULSE={sunday:1,musicbox:1,deep:1},USES_GRAIN={lofi:1,sunday:1,musicb
 // ---------- the clock: live or tonight's replay ----------
 const $=id=>document.getElementById(id);
 let mode="live",speed=60,st="shortwave",playing=false,curChord="Dmaj9",pad=null;
-let currentOrgan=0,organIntroUntil=0;
+let currentOrgan=0,organIntroUntil=0,organIntro=null;
+function clearOrganIntro(){organIntro=null;organIntroUntil=0}
+function organIntroActive(now){return !!organIntro&&organIntro.started&&now>=organIntro.at&&now<organIntroUntil}
 let chain=TONIGHT.slice(),lastIdx=-1,liveOk=null,mempoolCount=null,rStart=0,rVirt0=0;
 let nextBlip=0,nextGrain=0,timer=null,poll=null,playbackRun=0;
 function virtNow(){return mode==="live"?Date.now():rVirt0+(ctx.currentTime-rStart)/speed*60000}
@@ -945,9 +954,9 @@ function remember(chord,notes,height,organ=0){hist.push({chord,notes,height,orga
 function harmPeriod(){
   if(st==="lofi") return 8*60/lofi.bpm; if(st==="night") return 8*60/night.bpm;
   if(st==="beats") return 8*60/beat.bpm; if(st==="downstroke") return 16*60/rock.bpm; return 9}
-function setChord(ch,now,fromHeight,organ=0){
+function setChord(ch,now,fromHeight,organ=0,fade=3){
   if(ch!==curChord||(st==="shortwave"&&organ!==currentOrgan)){curChord=ch;currentOrgan=organ;
-    if(PADS[st]){if(pad)pad.stop(now);pad=makePad(ch,st,now,organ)}
+    if(PADS[st]){if(st==="shortwave"&&fade<3)shortenOrganTails(now,fade);if(pad)pad.stop(now,fade);pad=makePad(ch,st,now,organ,fade)}
     if(st==="downstroke"){let r=CH[ch][0];while(r<40)r+=12;while(r>49)r-=12;rock.root=r;rock.third=ch.includes("sus")?5:(/m(?!aj)/.test(ch)?3:4)}
     if(st==="beats"){beat.root=CH[ch][0]<36?CH[ch][0]+12:CH[ch][0]}}
   $("chord").textContent=ch;$("from").textContent=fromHeight?" · from block "+fmt(fromHeight):""}
@@ -967,28 +976,43 @@ function recall(notes,t){
     if(st==="nature"||st==="metro") chime(mtof(n.m+(st==="metro"?12:0)),x,0.018,(n.m-74)/14);
     if(st==="heart") tone("sine",mtof(n.m-12),x,0.08,0.035,0.5,(n.m-74)/18);
     x+=n.d*(st==="deep"||st==="nature"?1.6:1.15)})}
+function updateOrganIntro(now){
+  const intro=organIntro;if(!intro)return;
+  if(!playing||st!=="shortwave"||intro.run!==playbackRun||!chain[lastIdx]||chain[lastIdx].height!==intro.height){clearOrganIntro();return}
+  if(now>=organIntroUntil){
+    clearOrganIntro();
+    // Never replay a missed spotlight late. A heard debut explicitly resolves away, without another home hold.
+    if(intro.started)setChord(intro.resume.chord,now,intro.resume.height,intro.resume.organ,ORGAN_INTRO_FADE);
+    harm.next=now+harmPeriod();harm.pos=-1;return;
+  }
+  if(now>=intro.at&&!intro.started){setChord(intro.chord,now,null,intro.organ,ORGAN_INTRO_FADE);intro.started=true}
+}
 function harmonyTick(now,ten){
   if(lastIdx<0||!hist.length) return;
   // A throttled/late tick still performs one change; scheduling ahead here would starve the progression.
-  if(now<harm.next||now<organIntroUntil) return;
-  const k=Math.max(1,Math.min(hist.length,1+Math.ceil(ten*1.5*(hist.length-1))));const win=hist.slice(-k);
+  if(now<harm.next||organIntroActive(now)) return;
+  // The pending debut must not leak into the accompaniment before its short spotlight.
+  const pool=organIntro&&!organIntro.started?hist.slice(0,-1):hist;if(!pool.length)return;
+  const k=Math.max(1,Math.min(pool.length,1+Math.ceil(ten*1.5*(pool.length-1))));const win=pool.slice(-k);
   harm.pos=(harm.pos<0||harm.pos>=win.length-1)?0:harm.pos+1;if(win.length===1)harm.pos=0;
-  const it=win[harm.pos],home=harm.pos===win.length-1;
+  const it=win[harm.pos],home=pool===hist&&harm.pos===win.length-1;
   setChord(it.chord,now,home?null:it.height,it.organ);
   if(!home&&Math.random()<0.35+0.5*ten) recall(vary(it.notes,harm.count++),now+0.15);
   harm.next=now+harmPeriod()*(home?1.5:1)}
 async function fireBlock(i,t){
   const run=playbackRun,close=lastIdx<0?0.3:tensionOf(waitMin());
-  lastIdx=i;const b=chain[i];showBlock(b);
+  lastIdx=i;const b=chain[i];clearOrganIntro();showBlock(b);
   const by=await songBytes(b);if(run!==playbackRun||!playing||chain[lastIdx]!==b)return;
   const previous=hist[hist.length-1],nc=blockChord(previous?previous.chord:curChord,by,b.height),notes=motif(by,nc);
   const debut=st==="shortwave"&&newOrganChord(b.height),organ=debut?0:organVariant(nc,by,b.height,previous);
   remember(nc,notes,b.height,organ);
-  const now=Math.max(ctx.currentTime,t);organIntroUntil=0;currentOrgan=organ;
-  setKeyFor(b.height);if(pad) pad.stop(now);curChord=nc;pad=makePad(nc,st,now,organ);$("chord").textContent=nc;$("from").textContent="";
+  const now=Math.max(ctx.currentTime,t),resume=previous?{chord:previous.chord,organ:previous.organ||0,height:previous.height}:{chord:curChord,organ:currentOrgan,height:null};
+  currentOrgan=debut?resume.organ:organ;
+  setKeyFor(b.height);if(pad) pad.stop(now);curChord=debut?resume.chord:nc;pad=makePad(curChord,st,now,currentOrgan);
+  $("chord").textContent=curChord;$("from").textContent=debut&&resume.height!=null?" · from block "+fmt(resume.height):"";
   harm.next=now+harmPeriod()*1.5;harm.pos=-1;
   const end=playBlock(st,b,notes,now+0.05,by,nc,close);
-  if(debut){organIntroUntil=Math.max(now,(Number.isFinite(end)?end:now)+8);harm.next=organIntroUntil+harmPeriod()*1.5}
+  if(debut){const at=Math.max(now,Number.isFinite(end)?end:now);organIntro={at,chord:nc,organ,height:b.height,run,resume,started:false};organIntroUntil=at+ORGAN_INTRO_SECONDS}
   flash();
 }
 function tick(){
@@ -996,10 +1020,11 @@ function tick(){
   if(mode==="replay"){const v=virtNow();
     while(lastIdx+1<chain.length&&chain[lastIdx+1].time<=v) fireBlock(lastIdx+1,now);
     if(v>chain[chain.length-1].time+8*60000){
-      rVirt0=chain[0].time-90000;rStart=now;lastIdx=-1;hist=[];curChord="Dmaj9";currentOrgan=0;organIntroUntil=0;
+      rVirt0=chain[0].time-90000;rStart=now;lastIdx=-1;hist=[];curChord="Dmaj9";currentOrgan=0;clearOrganIntro();
       setKeyFor(chain[0].height);if(pad)pad.stop(now);pad=makePad(curChord,st,now,currentOrgan);
       $("chord").textContent=curChord;$("from").textContent="";harm.next=now+harmPeriod()*1.5;harm.pos=-1}}
   const w=lastIdx<0?0:waitMin(),ten=lastIdx<0?0.05:tensionOf(w),rain=rainRate();
+  updateOrganIntro(now);
   if(pad) pad.tension(ten,now);
   bedTick(ten,rain,now);
   if(st==="beats") beatsTick(now,ten,rain);
@@ -1082,7 +1107,7 @@ const REPLAY_NOTE="Tonight's 24 blocks, 975,097 to 975,120 (3:52 to 9:33 PM ET, 
 function setReplayUI(set="tonight"){mode="replay";replaySet=set;press($("srcSeg"),$(set==="demo"?"srcDemo":"srcReplay"));$("speedRow").hidden=false;$("srcNote").textContent=set==="demo"?DEMO_NOTE:REPLAY_NOTE;
   if(set==="demo"){speed=2;press($("speedSeg"),document.querySelector('#speedSeg [data-speed="2"]'))}}
 async function start(){
-  const run=++playbackRun;currentOrgan=0;organIntroUntil=0;swBusy=0;
+  const run=++playbackRun;currentOrgan=0;clearOrganIntro();swBusy=0;
   initAudio();unlockAudio();if(ctx.state!=="running") await ctx.resume();
   if(run!==playbackRun)return;
   playing=true;$("play").classList.add("on");$("play").setAttribute("aria-pressed","true");$("playLabel").textContent="Stop";
@@ -1102,7 +1127,7 @@ async function start(){
 function stop(){
   if(playing){playing=false;presenceOff()}
   try{if(unlockEl)unlockEl.pause()}catch(e){}
-  playing=false;playbackRun++;organIntroUntil=0;swBusy=0;clearInterval(timer);clearInterval(poll);
+  playing=false;playbackRun++;clearOrganIntro();swBusy=0;clearInterval(timer);clearInterval(poll);
   if(ctx){if(pad){pad.stop(ctx.currentTime);pad=null}stopBed()}try{speechSynthesis.cancel()}catch(e){}
   $("play").classList.remove("on");$("play").setAttribute("aria-pressed","false");$("playLabel").textContent="Play";
   $("waitText").textContent="Press play to listen";$("tension").style.width="0";$("tensionPct").textContent="";draw()}
@@ -1115,7 +1140,7 @@ $("speedSeg").addEventListener("click",e=>{const b=e.target.closest("button");if
   const v=ctx&&playing?virtNow():0;speed=Number(b.dataset.speed);if(playing&&mode==="replay"){rVirt0=v;rStart=ctx.currentTime}});
 $("stations").addEventListener("click",e=>{const b=e.target.closest(".st");if(!b)return;press($("stations"),b);st=b.dataset.st;
   $("stName").textContent=b.querySelector("b").textContent;if(playing&&typeof presenceOn==="function")presenceOn();
-  if(playing){const now=ctx.currentTime;organIntroUntil=0;if(pad)pad.stop(now);pad=makePad(curChord,st,now,currentOrgan);startBed(st);trim();loadFor(st);beat.next=heart.next=rock.next=lofi.next=night.next=night.hatNext=metro.next=0;if(night.subG)night.subG.gain.setTargetAtTime(0,now,0.05)}});
+  if(playing){const now=ctx.currentTime;clearOrganIntro();if(pad)pad.stop(now);pad=makePad(curChord,st,now,currentOrgan);startBed(st);trim();loadFor(st);beat.next=heart.next=rock.next=lofi.next=night.next=night.hatNext=metro.next=0;if(night.subG)night.subG.gain.setTargetAtTime(0,now,0.05)}});
 // a block's transmission, on Shortwave: static, three pips, the number read out, then its melody as tones on the same line
 function transmission(h,notes,ch,t,by){loadShots("voice");
   const cs=callSign(by),dur=(cs.length+2)*0.75+0.4+1.3+String(h).length*0.62+0.55+(cs.length+1)*0.75+(h%2016===0?8:0)+(h%210000===0?7:0)+2.5;

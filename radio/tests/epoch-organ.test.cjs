@@ -75,27 +75,51 @@ test('wait-noise is zero at zero wait, grows to the original ceiling, and the in
   const p=page();audio(p);p.run(`bed={st:'shortwave',gains:{hiss:node(),whistle:node(),whistleOsc:node()}};mempoolCount=12000;const rainBefore=rainRate();bedTick(0,rainBefore,100)`);
   assert.equal(p.run('bed.gains.hiss.gain.events.at(-1)[1]'),0);assert.equal(p.run('bed.gains.whistle.gain.events.at(-1)[1]'),0);
   p.run('bedTick(1,rainRate(),101)');assert.equal(p.run('bed.gains.hiss.gain.events.at(-1)[1]'),0.032);assert.equal(p.run('bed.gains.whistle.gain.events.at(-1)[1]'),0.004);
-  p.run('organIntroUntil=120;bedTick(1,rainRate(),110)');assert.equal(p.run('bed.gains.hiss.gain.events.at(-1)[1]'),0);assert.equal(p.run('bed.gains.whistle.gain.events.at(-1)[1]'),0);assert.equal(p.run('rainRate()===rainBefore'),true);
+  p.run('organIntro={at:105,started:true};organIntroUntil=120;bedTick(1,rainRate(),110)');assert.equal(p.run('bed.gains.hiss.gain.events.at(-1)[1]'),0);assert.equal(p.run('bed.gains.whistle.gain.events.at(-1)[1]'),0);assert.equal(p.run('rainRate()===rainBefore'),true);
 });
 test('an observed new block resets the wait without rewriting its miner timestamp or the initial join age',()=>{
   const p=page();p.env.record={height:979776,timestamp:(p.clock.wall-600000)/1000,tx_count:3000,id:'a'.repeat(64)};
   assert.equal(p.run('liveBlock(record).waitAge'),10);assert.equal(p.run('liveBlock(record,true).waitAge'),0);assert.equal(p.run('liveBlock(record,true).time'),p.clock.wall-600000);
   p.run('chain=[liveBlock(record,true)];lastIdx=0');p.clock.mono+=60000;assert.equal(p.run('waitMin()'),1);
 });
-test('the new chord stays exposed through transmission and eight seconds after it, then history can resume',async()=>{
+test('a debut waits for sign-off, sounds for three seconds, then explicitly moves away without another home hold',async()=>{
   const p=page();audio(p);p.run(`playing=true;chain=[{height:979776,time:Date.now(),hash:'a'.repeat(64),tx:3000}];lastIdx=-1;`);await p.run('fireBlock(0,100)');
-  assert.equal(p.run('curChord'),'Gm6');assert.equal(p.run('currentOrgan'),0);assert.ok(Math.abs(p.run('organIntroUntil-(swBusy-0.5)')-8)<1e-9);assert.ok(p.run('harm.next>organIntroUntil'));
-  p.run(`let recalled=0;setChord=()=>recalled++;harm.next=0;harmonyTick(organIntroUntil-0.01,1)`);assert.equal(p.run('recalled'),0);p.run('harmonyTick(organIntroUntil+0.01,1)');assert.equal(p.run('recalled'),1);
+  assert.equal(p.run('curChord'),'Dmaj9');assert.equal(p.run('organIntro.started'),false);assert.equal(p.run('organIntro.at'),p.run('swBusy-0.5'));assert.equal(p.run('organIntroUntil-organIntro.at'),3);
+  p.run('const starts=organIntro.at,ends=organIntroUntil;updateOrganIntro(starts-0.01)');assert.equal(p.run('curChord'),'Dmaj9');
+  p.run('ctx.currentTime=starts;updateOrganIntro(starts)');assert.equal(p.run('curChord'),'Gm6');assert.equal(p.run('organIntroActive(starts)'),true);
+  p.run('harm.next=0;harmonyTick(starts+1,1)');assert.equal(p.run('curChord'),'Gm6');
+  p.run('ctx.currentTime=ends;updateOrganIntro(ends);harmonyTick(ends,0)');assert.equal(p.run('curChord'),'Dmaj9');assert.equal(p.run('organIntro'),null);assert.equal(p.run('organIntroUntil'),0);assert.equal(p.run('harm.next'),p.run('ends+harmPeriod()'));
 });
-test('a busy debut uses the actual old sign-off, not the extra broadcast guard, and queues no second transmission',async()=>{
-  const p=page();audio(p);p.run(`playing=true;let broadcasts=0;transmit=(h,by,t)=>{broadcasts++;return t+12};chain=[{height:979775,time:Date.now(),hash:'a'.repeat(64),tx:3000},{height:979776,time:Date.now(),hash:'b'.repeat(64),tx:3000}];lastIdx=-1`);
-  await p.run('fireBlock(0,100)');p.run('const signedOff=swBusy-0.5;ctx.currentTime=signedOff+0.25');await p.run('fireBlock(1,ctx.currentTime)');
-  assert.equal(p.run('curChord'),'Gm6');assert.equal(p.run('broadcasts'),1);assert.ok(Math.abs(p.run('organIntroUntil-signedOff')-8)<1e-9);assert.ok(p.run('organIntroUntil>ctx.currentTime'));
+test('the pending debut cannot leak out through chord memory under the announcement',async()=>{
+  const p=page();audio(p);p.run(`playing=true;remember('Dmaj9',[],979774,0);remember('Bm11',[],979775,1);curChord='Bm11';currentOrgan=1;chain=[{height:979776,time:Date.now(),hash:'a'.repeat(64),tx:3000}];lastIdx=-1`);await p.run('fireBlock(0,100)');
+  p.run('harm.next=0;harmonyTick(101,1)');assert.notEqual(p.run('curChord'),'Gm6');assert.equal(p.run('organIntro.started'),false);assert.equal(p.run('hist.at(-1).chord'),'Gm6','the new colour remains the block\'s stored home');
 });
-test('newer blocks and Stop clear the old introduction instead of letting it leak into another run',async()=>{
-  const p=page();audio(p);p.run(`playing=true;chain=[{height:979776,time:Date.now(),hash:'a'.repeat(64),tx:3000},{height:979777,time:Date.now(),hash:'b'.repeat(64),tx:3000}];lastIdx=-1`);
-  await p.run('fireBlock(0,100)');assert.ok(p.run('organIntroUntil>0'));await p.run('fireBlock(1,101)');assert.equal(p.run('organIntroUntil'),0);
-  p.run('organIntroUntil=200;stop()');assert.equal(p.run('organIntroUntil'),0);assert.equal(p.run('swBusy'),0);
+test('a missed introduction window is skipped, not replayed late after a background pause',async()=>{
+  const p=page();audio(p);p.run(`playing=true;chain=[{height:979776,time:Date.now(),hash:'a'.repeat(64),tx:3000}];lastIdx=-1`);await p.run('fireBlock(0,100)');
+  p.run('ctx.currentTime=organIntroUntil+60;updateOrganIntro(ctx.currentTime)');assert.equal(p.run('curChord'),'Dmaj9');assert.equal(p.run('organIntro'),null);assert.equal(p.run('oscillators.length'),4);
+});
+test('a busy debut waits for the active sign-off, or starts now after it, without queuing a second transmission',async()=>{
+  for(const offset of [-1,0.25]){const p=page();audio(p);p.env.offset=offset;p.run(`playing=true;let broadcasts=0;transmit=(h,by,t)=>{broadcasts++;return t+12};chain=[{height:979775,time:Date.now(),hash:'a'.repeat(64),tx:3000},{height:979776,time:Date.now(),hash:'b'.repeat(64),tx:3000}];lastIdx=-1`);
+    await p.run('fireBlock(0,100)');p.run('const signedOff=swBusy-0.5;ctx.currentTime=signedOff+offset');await p.run('fireBlock(1,ctx.currentTime)');
+    assert.notEqual(p.run('curChord'),'Gm6');assert.equal(p.run('broadcasts'),1);assert.equal(p.run('organIntro.at'),p.run('Math.max(ctx.currentTime,signedOff)'));assert.equal(p.run('organIntroUntil-organIntro.at'),3);
+  }
+});
+test('short intro crossfades shorten older organ tails as well as the current pad',()=>{
+  const p=page();audio(p);p.run(`curChord='Dmaj9';pad=makePad(curChord,st,100,0);setChord('Bm11',101,null,0);setChord('Gm6',101.5,null,0,ORGAN_INTRO_FADE)`);
+  assert.equal(p.run('oscillators.length'),12);assert.equal(p.run('oscillators.slice(0,8).every(o=>o.stops.at(-1)===102.2)'),true);
+  p.run("setChord('Em9',200,null,0)");assert.ok(p.run('shortwavePads.length<=2'),'finished tails are pruned');
+});
+test('newer blocks and Stop clear pending or active introductions without a later forced return',async()=>{
+  for(const active of [false,true]){const p=page();audio(p);p.run(`playing=true;chain=[{height:979776,time:Date.now(),hash:'a'.repeat(64),tx:3000},{height:979777,time:Date.now(),hash:'b'.repeat(64),tx:3000}];lastIdx=-1`);
+    await p.run('fireBlock(0,100)');assert.ok(p.run('organIntroUntil>0'));if(active)p.run('ctx.currentTime=organIntro.at;updateOrganIntro(ctx.currentTime)');p.run('const oldEnd=organIntroUntil');
+    await p.run('fireBlock(1,ctx.currentTime+1)');const current=p.run('curChord');assert.equal(p.run('organIntroUntil'),0);p.run('updateOrganIntro(oldEnd+1)');assert.equal(p.run('curChord'),current);
+    p.run('organIntro={at:190,started:false};organIntroUntil=200;stop()');assert.equal(p.run('organIntroUntil'),0);assert.equal(p.run('organIntro'),null);assert.equal(p.run('swBusy'),0);
+  }
+});
+test('a newer block cancels the spotlight before its digest finishes, not only after it',async()=>{
+  const p=page();audio(p);p.run(`playing=true;chain=[{height:979776,time:Date.now(),hash:'a'.repeat(64),tx:3000},{height:979777,time:Date.now(),hash:'b'.repeat(64),tx:3000}];lastIdx=-1`);await p.run('fireBlock(0,100)');
+  p.run('ctx.currentTime=organIntro.at;updateOrganIntro(ctx.currentTime);let finish;sha=()=>new Promise(r=>finish=r);let fresh=fireBlock(1,ctx.currentTime+1)');assert.equal(p.run('organIntro'),null);assert.equal(p.run('organIntroUntil'),0);
+  p.run('const bytes=new Uint8Array(32);bytes[0]=1;finish(bytes)');await p.run('fresh');assert.equal(p.run('curChord'),'Em9');
 });
 test('an older replay digest cannot introduce an old chord after a newer block in the same run',async()=>{
   const p=page();audio(p);p.run(`playing=true;chain=[{height:979776,time:Date.now(),hash:'old',tx:3000},{height:979777,time:Date.now(),hash:'new',tx:3000}];lastIdx=-1;let resolves={};sha=s=>new Promise(r=>resolves[s]=r);let old=fireBlock(0,100),fresh=fireBlock(1,100);resolves.new(new Uint8Array(32))`);
