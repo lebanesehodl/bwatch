@@ -167,10 +167,15 @@ static void callSites(const char *ino) {
         inner.find("Watchy::connectWiFi()") != std::string::npos,
         "source: the join calls neither wrapper nor itself, and still the library's connect");
   std::string fa = body(s, "bool fetchAll() {");
-  size_t ssid = fa.find("syncStep(SY_WIFI, WiFi.SSID()"), mk = fa.find("diagMark(DG_SYNC_SHOWN);"),
+  size_t ssid = fa.find("syncStep(SY_WIFI, WiFi.SSID()"), mk = fa.find("if (syncOn) diagMark(DG_SYNC_SHOWN);"),
          ntp = fa.find("syncStep(SY_TIME, \"NTP\", 0);");
   check(ssid != std::string::npos && mk != std::string::npos && ntp != std::string::npos &&
-        ssid < mk && mk < ntp, "source: SYNC is marked right after the joined network is drawn");
+        ssid < mk && mk < ntp,
+        "source: SYNC is marked right after the joined network is drawn, and only with the sync screen up");
+  // syncStep() draws only while syncOn: the marker must ask the same thing
+  std::string st = body(s, "void syncStep(int row, const char *val, int state) {");
+  check(st.find("if (!syncOn) return;") != std::string::npos,
+        "source: syncStep() still draws only while the sync screen is on");
   check(s.find("bool fok = fetchAll();\n      diagMark(DG_FETCHED);") != std::string::npos,
         "source: FETCHED is marked when fetchAll() returns");
   check(s.find("if (drawDepth == 0) diagMark(DG_DRAWN);") != std::string::npos,

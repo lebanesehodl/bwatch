@@ -1593,7 +1593,9 @@ public:
       return false;
     }
     syncStep(SY_WIFI, WiFi.SSID().substring(0, 18).c_str(), 1);
-    diagMark(DG_SYNC_SHOWN);           // TEST IMAGE ONLY (boot_diag.h)
+    if (syncOn) diagMark(DG_SYNC_SHOWN);   // TEST IMAGE ONLY (boot_diag.h):
+                                       // only when the sync screen is up, so
+                                       // that step really drew (Bitcoin)
     syncStep(SY_TIME, "NTP", 0);
     // the radio is already on: re-anchor the clock every ~6 h. costs one
     // udp round trip and removes RTC drift permanently
