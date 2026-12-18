@@ -108,8 +108,8 @@ int main() {
     check(!strcmp(all(c), "USB POWER|FULL UNKNOWN|On USB 42 min|On battery: --%|/Charge chip gives no signal|W"),
           "card, UNKNOWN with no reading: On USB 42 min / On battery: --%");
     chargeCard(c, CS_UNKNOWN, true, false, 62, false, 62, 2, false);
-    check(c.kind == CC_CHECKING && !strcmp(all(c), "CHARGER STOPPED|On USB 2 min|On battery: 62%|/confirming charge|W"),
-          "card, LOW then HIGH unsettled: CHARGER STOPPED / On USB 2 min / On battery / confirming charge");
+    check(c.kind == CC_CHECKING && !strcmp(all(c), "CHARGER STOPPED|On USB 2 min|On battery: 62%|/Confirming charge|W"),
+          "card, LOW then HIGH unsettled: CHARGER STOPPED / On USB 2 min / On battery / Confirming charge");
     chargeCard(c, CS_CHARGING, true, false, 58, true, 40, 42, false);
     check(c.kind == CC_CHARGING && !strcmp(all(c),
           "CHARGING|~58%|On USB 42 min|/Estimate, capped at 95%|Read on battery once unplugged|W"),
@@ -119,11 +119,11 @@ int main() {
     chargeCard(c, CS_CHARGING, true, false, 100, true, 40, 200, false);
     check(!strcmp(c.big[1], "~95%"), "card, CHARGING: the cap holds even if handed more");
     chargeCard(c, CS_CHARGING, true, false, -1, false, -1, 5, false);
-    check(!strcmp(all(c), "CHARGING|--%|On USB 5 min|/start level unknown|W"),
-          "card, CHARGING with the start unknown: --% / start level unknown");
+    check(!strcmp(all(c), "CHARGING|--%|On USB 5 min|/Start level unknown|W"),
+          "card, CHARGING with the start unknown: --% / Start level unknown");
     chargeCard(c, CS_CHARGING, true, true, 100, false, 40, 130, false);
-    check(c.kind == CC_TOPUP && !strcmp(all(c), "FULL|100%|On USB 2h 10m|/topping up|W"),
-          "card, a top-up after FULL: FULL / 100% / topping up");
+    check(c.kind == CC_TOPUP && !strcmp(all(c), "FULL|100%|On USB 2h 10m|/Topping up|W"),
+          "card, a top-up after FULL: FULL / 100% / Topping up");
     chargeCard(c, CS_FULL, true, true, 100, false, 40, 130, false);
     check(c.kind == CC_FULL && !strcmp(all(c), "FULL|100%|On USB 2h 10m|/Charger reports finished|Opening DOCK...|"),
           "card, FULL: FULL / 100% / On USB 2h 10m / Charger reports finished / Opening DOCK..., no Wi-Fi line");

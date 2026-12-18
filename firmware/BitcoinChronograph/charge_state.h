@@ -142,7 +142,7 @@ static inline void chargeCard(ChargeCard &c, int cs, bool chgSeenOn,
       break;
     case CC_CHECKING:
       CARD_BIG("CHARGER STOPPED"); CARD_BIG(usb); CARD_BIG(batt);
-      c.small[c.nSmall++] = "confirming charge";
+      c.small[c.nSmall++] = "Confirming charge";
       c.wifi = true;
       break;
     case CC_CHARGING: {
@@ -155,14 +155,14 @@ static inline void chargeCard(ChargeCard &c, int cs, bool chgSeenOn,
         c.small[c.nSmall++] = "Read on battery once unplugged";
       } else {
         CARD_BIG("--%"); CARD_BIG(usb);
-        c.small[c.nSmall++] = "start level unknown";
+        c.small[c.nSmall++] = "Start level unknown";
       }
       c.wifi = true;
       break;
     }
     case CC_TOPUP:
       CARD_BIG("FULL"); CARD_BIG("100%"); CARD_BIG(usb);
-      c.small[c.nSmall++] = "topping up";
+      c.small[c.nSmall++] = "Topping up";
       c.wifi = true;
       break;
     default:                                        // CC_FULL

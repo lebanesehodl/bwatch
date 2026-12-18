@@ -714,8 +714,8 @@ static void cardPath(float bfv) {
   snprintf(what, sizeof what, "card (battFullV %.2f): the IC LOW: CHARGING / ~NN%% / the estimate lines / Wi-Fi", bfv);
   check(has(k1, "CHARGING") && k1.find("|~") != std::string::npos && has(k1, "Estimate, capped at 95%") &&
         has(k1, "Read on battery once unplugged") && has(k1, "Live Wi-Fi may slow charging") && has(k1, "[OPEN DOCK]"), what);
-  snprintf(what, sizeof what, "card (battFullV %.2f): LOW then HIGH inside the settle: CHARGER STOPPED / confirming charge, no estimate, no dock (%s)", bfv, k2.c_str());
-  check(has(k2, "CHARGER STOPPED") && has(k2, "confirming charge") && has(k2, b) && k2.find('~') == std::string::npos &&
+  snprintf(what, sizeof what, "card (battFullV %.2f): LOW then HIGH inside the settle: CHARGER STOPPED / Confirming charge, no estimate, no dock (%s)", bfv, k2.c_str());
+  check(has(k2, "CHARGER STOPPED") && has(k2, "Confirming charge") && has(k2, b) && k2.find('~') == std::string::npos &&
         k2.find("FULL") == std::string::npos && !checkingDocked, what);
   snprintf(what, sizeof what, "card (battFullV %.2f): settled: FULL / 100%% / Charger reports finished / Opening DOCK..., no Wi-Fi line", bfv);
   check(has(k3, "FULL") && has(k3, "100%") && has(k3, "Charger reports finished") && has(k3, "Opening DOCK...") &&
@@ -728,8 +728,8 @@ static void cardPath(float bfv) {
   { W keep = w; w.inDocked = true; bool up = w.chargeCardUp(); w = keep; check(!up, what); }
   statLow = true; minutes(1); wake();                // the IC tops it up
   std::string k4 = card();
-  snprintf(what, sizeof what, "card (battFullV %.2f): a top-up after FULL: FULL / 100%% / topping up (%s)", bfv, k4.c_str());
-  check(has(k4, "FULL") && has(k4, "100%") && has(k4, "topping up") && k4.find('~') == std::string::npos, what);
+  snprintf(what, sizeof what, "card (battFullV %.2f): a top-up after FULL: FULL / 100%% / Topping up (%s)", bfv, k4.c_str());
+  check(has(k4, "FULL") && has(k4, "100%") && has(k4, "Topping up") && k4.find('~') == std::string::npos, what);
 
   // the replug after that FULL, nothing drawn between: a new plug-in
   statLow = false; minutes(1); wake();
@@ -744,12 +744,12 @@ static void cardPath(float bfv) {
   snprintf(what, sizeof what, "card (battFullV %.2f): and no dock on its own after the replug", bfv);
   check(!w.inDocked, what);
 
-  // CHARGING with no start: --% / start level unknown
+  // CHARGING with no start: --% / Start level unknown
   reset(bfv);
   usbIn = true; statLow = true; wake();
   std::string k6 = card();
-  snprintf(what, sizeof what, "card (battFullV %.2f): CHARGING with no start: --%% / start level unknown (%s)", bfv, k6.c_str());
-  check(has(k6, "CHARGING") && has(k6, "--%") && has(k6, "start level unknown") && k6.find('~') == std::string::npos, what);
+  snprintf(what, sizeof what, "card (battFullV %.2f): CHARGING with no start: --%% / Start level unknown (%s)", bfv, k6.c_str());
+  check(has(k6, "CHARGING") && has(k6, "--%") && has(k6, "Start level unknown") && k6.find('~') == std::string::npos, what);
 
   // cold: the face's own warning stays
   reset(bfv); usbIn = true; caseTempC = -2; wake();
