@@ -37,7 +37,11 @@ names = ["  int chargeState() {", "  float batteryVolts() {", "  float battVolts
          "  float batteryPct() {", "  int batteryPctShown() {"]
 if "  void cableOut() {" in src:          # the fix's one place that ends a plug-in
     names.append("  void cableOut() {")
+if "  bool cellVolts(float &v) {" in src:   # a sample of the cell, or none
+    names.append("  bool cellVolts(float &v) {")
 methods = "\n".join(extract(n) for n in names)
+if "  bool cellVolts(float &v) {" in src:
+    methods = "#define HAVE_CELLVOLTS 1\n" + methods
 
 pre = r'''
 #include <cstdint>
@@ -68,6 +72,9 @@ static bool usbIn = false;           // the cable
 static bool statLow = false;         // the charge IC's status pin
 static float cellV = 3.70f;          // what the cell reads off the cable, raw
 static float railV = 3.92f;          // what the ADC reads on the cable, raw
+// the cable moving during a reading: after ADC read number flipAt (counted
+// from when flipAt is set), the cable goes in or out (Bitcoin's 15ac37e case)
+static int flipAt = -1, flipAt2 = -1, adcReads = 0;
 static unsigned long nowMs = 0;      // millis() since this boot
 static uint32_t nowS = 1797580800;   // the RTC, unix seconds
 unsigned long millis() { return nowMs; }
@@ -105,7 +112,13 @@ struct W {
   bool battEstimated = false;
   float chgRateCache = -1.0f;
   uint32_t rtcNow() { return nowS; }
-  float rawVolts() { return usbIn ? railV : cellV; }
+  float rawVolts() {
+    float v = usbIn ? railV : cellV;
+    ++adcReads;
+    if (adcReads == flipAt) { usbIn = !usbIn; flipAt = -1; }
+    if (adcReads == flipAt2) { usbIn = !usbIn; flipAt2 = -1; }
+    return v;
+  }
 '''
 
 post = r'''
@@ -125,7 +138,7 @@ static void reset(float bfv) {
   memset(&battWin, 0, sizeof battWin);
 #endif
   battFullV = bfv; wakeMin = 0; nowMs = 0; learnedRate = -1;
-  usbIn = false; statLow = false;
+  usbIn = false; statLow = false; flipAt = -1; flipAt2 = -1; adcReads = 0;
   w = W();
 }
 // one wake: what the face would draw (the glyph and the number both read here)
@@ -345,8 +358,94 @@ static void unsettledStop(float bfv) {
   check(f.cs == 2 && !strcmp(f.about, "USB  FULL") && f.pct == 100, what);
 }
 
+// Plugged in at 100%: the estimate is still capped (Bitcoin's 15ac37e case,
+// where the start raised it back past the cap)
+static void fromFull(float bfv) {
+  char what[160];
+  for (int ic = 0; ic < 2; ic++) {
+    reset(bfv);
+    cellV = bfv + 0.02f;                        // a full cell, measured
+    Seen c = wake();
+    usbIn = true; statLow = ic == 1;
+    Seen a = wake();
+    minutes(30);
+    Seen b = wake();
+    std::printf("  [battFullV %.2f] from %d%% on the cell, %s: %s%d%% then %s%d%%\n", bfv, c.pct,
+                ic ? "charging" : "silent IC", a.est ? "~" : "", a.pct, b.est ? "~" : "", b.pct);
+    snprintf(what, sizeof what, "from full (battFullV %.2f, %s): measured 100%% on the cell", bfv, ic ? "charging" : "silent IC");
+    check(c.cs == 0 && c.pct == 100 && !c.est, what);
+    snprintf(what, sizeof what, "from full (battFullV %.2f, %s): on the cable it is ~95 at most, never ~100", bfv, ic ? "charging" : "silent IC");
+    check(a.est && b.est && a.pct <= 95 && b.pct <= 95 && a.pct >= 0, what);
+  }
+}
+
+// The cable going out, or in, at every point of a reading: a rail sample is
+// never published as the cell's figure
+static void cableMidReading(float bfv) {
+  char what[200];
+  reset(bfv); cellV = 3.62f;                    // the cell, measured clean
+  int cellPct = wake().pct;
+  int badOut = 0, badIn = 0, blanks = 0, firstBad = -1;
+  for (int k = 1; k <= 24; k++) {
+    // out: a silent IC for an hour, then the cable leaves after read k
+    reset(bfv); cellV = 3.62f;
+    vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;
+    wake();
+    usbIn = true; minutes(60); wake();
+    adcReads = 0; flipAt = k;
+    Seen o = wake();
+    if (o.cs == 0 && !o.est && o.pct >= 0 && o.pct != cellPct) { badOut++; if (firstBad < 0) firstBad = k; }
+    if (o.pct < 0) blanks++;
+    // in: on the cell, then the cable arrives after read k
+    reset(bfv); cellV = 3.62f;
+    wake();
+    adcReads = 0; flipAt = k;
+    Seen i = wake();
+    if ((i.cs == 0 && !i.est && i.pct >= 0 && i.pct != cellPct) || (i.cs != 0 && !i.est && i.pct >= 0)) badIn++;
+  }
+  std::printf("  [battFullV %.2f] cable moving mid-reading, 24 points each way: cell %d%%, %d out / %d in wrong, %d blank\n",
+              bfv, cellPct, badOut, badIn, blanks);
+  snprintf(what, sizeof what, "cable out mid-reading (battFullV %.2f): never the rail as the cell's figure (%d wrong, first at read %d)",
+           bfv, badOut, firstBad);
+  check(badOut == 0, what);
+  snprintf(what, sizeof what, "cable in mid-reading (battFullV %.2f): never a plain rail figure (%d wrong)", bfv, badIn);
+  check(badIn == 0, what);
+  snprintf(what, sizeof what, "cable moving once mid-reading (battFullV %.2f): the retry still gives a figure (%d blank)", bfv, blanks);
+  check(blanks == 0, what);
+  // out during the first reading and back in during the retry: no figure
+  // this time, not a guess (reads 1-5 are the low-water mark's, then five a try)
+  reset(bfv); cellV = 3.62f;
+  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;
+  wake(); usbIn = true; minutes(60); wake();
+  adcReads = 0; flipAt = 8; flipAt2 = 13;
+  Seen t = wake();
+  Seen n = wake();
+  std::printf("  [battFullV %.2f] out and back in across both tries: %s%d%%, then %s%d%%\n", bfv,
+              t.est ? "~" : "", t.pct, n.est ? "~" : "", n.pct);
+  snprintf(what, sizeof what, "cable out and in again (battFullV %.2f): no figure this time (%d%%), then the estimate", bfv, t.pct);
+  check(t.pct == -1 && !t.est && n.cs != 0 && n.est, what);
+#ifdef HAVE_CELLVOLTS
+  // the hourly log's sample: the cell's, or none
+  int wrong = 0;
+  for (int k = 1; k <= 6; k++)
+    for (int dir = 0; dir < 2; dir++) {
+      reset(bfv); cellV = 3.62f; usbIn = dir == 1;
+      adcReads = 0; flipAt = k;
+      float v = 0; bool ok = w.cellVolts(v);
+      if (ok && v != cellV) wrong++;
+      if (dir == 1 && ok) wrong++;              // it started on the cable
+    }
+  snprintf(what, sizeof what, "hourly log (battFullV %.2f): cellVolts() is the cell's, or none (%d wrong)", bfv, wrong);
+  check(wrong == 0, what);
+#else
+  snprintf(what, sizeof what, "hourly log (battFullV %.2f): no cellVolts(): the state is read before the sample only", bfv);
+  check(false, what);
+#endif
+}
+
 int main() {
-  for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); noRenderReplug(bfv); unsettledStop(bfv); }
+  for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); noRenderReplug(bfv); unsettledStop(bfv);
+                                       fromFull(bfv); cableMidReading(bfv); }
   std::printf("charge_path_test: %d checks, %d failed\n", checks, fails);
   return fails;
 }
@@ -382,6 +481,11 @@ checks.append(("strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX" in about,
                "About: the temperature only where the line still fits"))
 checks.append(('strcpy(tag, "CHG")' not in src and "strcpy(tag, chargeTag(chargeState()));" in src,
                "tag: CHG only via chargeTag(), never on any cable"))
+# The hourly log samples the cell through cellVolts(), never after a check
+# made only before the sample
+checks.append(("(wakeMin - vlogWake >= 60 || vlogWake == 0) && cellVolts(v)) {" in src and
+               "vlogWake == 0) && chargeState() == 0) {" not in src,
+               "hourly log: the sample is the cell's, the state read on both sides"))
 for ok, what in checks:
     if not ok:
         print("FAIL source: " + what)

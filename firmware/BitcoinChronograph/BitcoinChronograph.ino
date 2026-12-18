@@ -5077,6 +5077,16 @@ public:
     return s[2];
   }
 
+  // A sample of the cell, or false. The state is read on both sides of it:
+  // the cable can arrive or leave during the sample, and then it is the
+  // charger's rail, not the cell (the race Bitcoin found in batteryPctShown()
+  // on 15ac37e; the hourly log had it too, with the state read only before).
+  bool cellVolts(float &v) {
+    if (chargeState() != CS_CELL) return false;
+    v = batteryVolts();
+    return chargeState() == CS_CELL;
+  }
+
   // the calibrated reading: what the cell would measure if the board's
   // divider matched the library's constant. Everything that reasons about
   // real lithium voltages must use this, not the raw figure.
@@ -5208,12 +5218,25 @@ public:
         minVoltSeen = v; minVoltWake = wakeMin;
         minVoltFlags = (travelActive ? 1 : 0) | (inDocked ? 2 : 0);
       } }
-    int raw     = (int)(batteryPct() * 100.0f + 0.5f);
-    int rounded = ((raw + 2) / 5) * 5;
-    if (rounded > 100) rounded = 100;
-    if (rounded < 0)   rounded = 0;
-    int cs = chargeState();
+    // The cable can come or go between the sample and the state that says
+    // what was sampled, and a rail sample must never be published as the
+    // cell's (Bitcoin's review of 15ac37e). So the state is read on both
+    // sides of the sample, and the sample is kept only if both agree on
+    // cable or cell. One retry, then no figure this time rather than a
+    // wrong one.
+    int cs = -1, rounded = 0;
+    for (int tries = 0; tries < 2 && cs < 0; tries++) {
+      int before = chargeState();
+      int raw    = (int)(batteryPct() * 100.0f + 0.5f);
+      int after  = chargeState();
+      if ((before == CS_CELL) != (after == CS_CELL)) continue;
+      rounded = ((raw + 2) / 5) * 5;
+      if (rounded > 100) rounded = 100;
+      if (rounded < 0)   rounded = 0;
+      cs = after;
+    }
     battEstimated = false;
+    if (cs < 0) return -1;
     if (chgFromT && !timeSane(chgFromT)) { chgFromT = 0; chgFromPct = -1; }
     if (runStartT && !timeSane(runStartT)) runStartT = 0;
     if (cs != 0 && chgFromT == 0) {
@@ -5260,8 +5283,10 @@ public:
       if (mins < 0) mins = 0;
       int est = chgFromPct + (int)(chgRate() * mins);
       est = ((est + 2) / 5) * 5;
-      if (est > CHG_EST_CAP) est = CHG_EST_CAP;
       if (est < chgFromPct) est = chgFromPct;
+      // the cap last, so nothing raises it again: plugged in at 100% (or a
+      // start above the cap) is still ~95, an estimate, not a claim of full
+      if (est > CHG_EST_CAP) est = CHG_EST_CAP;
       battEstimated = true;
       return est;
     }
@@ -8034,9 +8059,9 @@ public:
     // last hours with 4.1 V readings — and those are the shape of a charge,
     // not a discharge. The log exists to fit the percentage curve, and a
     // curve fitted to that is worse than no curve.
-    if ((wakeMin - vlogWake >= 60 || vlogWake == 0) && chargeState() == 0) {
+    float v = 0;                    // the median of five, of the cell only
+    if ((wakeMin - vlogWake >= 60 || vlogWake == 0) && cellVolts(v)) {
       vlogWake = wakeMin;
-      float v = batteryVolts();     // already the median of five
       vlog[vlogIdx] = (uint8_t)(v * 50.0f);
       // wrap explicitly: the index is a byte, and 256 is not a multiple of
       // the ring, so letting it overflow scrambled the order once in a while
