@@ -36,6 +36,7 @@
 #include <Bitcoin.h>            // uBitcoin: watch-only address derivation
 #include <Hash.h>               // uBitcoin: doubleSha, for the genesis boot
 #include "case_temp.h"          // the case temperature and its modes
+#include "charge_state.h"       // what the charger is doing, from its pin
 #include "qrcodegen_local.h"    // ricmoo/QRCode, vendored into the sketch
                                 // folder because the ESP32 core ships its
                                 // own qrcode.h that shadows the library
@@ -5005,54 +5006,61 @@ public:
     }
   }
 
+  // The cable came out. This plug-in ends here, whether or not anything was
+  // drawn while it was out: chargeState() is the one place that always sees
+  // it. Before, only an on-cell battery figure ended it, so a replug before
+  // any draw carried the last plug-in over, chgLearned's 100% included, onto
+  // an IC that said nothing (A's review of #47). The next figure on the cell
+  // is measured afresh, and it is also where this run on the cell starts.
+  void cableOut() {
+    chgFromT = 0; chgFromPct = -1; chgLearned = false;
+    shownBattPct = -1;
+    runStartT = rtcNow(); runStartPct = -1; runProf = battProfile;
+  }
+
+  // The cable has been seen to go: end the plug-in and forget what the IC
+  // said during it. chargeState()'s unplug branch and the dock's debounced
+  // exit both come here, so every observed disconnect resets the same
+  // history. The dock used to leave on its own pin reads, and a replug before
+  // the next chargeState() then inherited FULL and 100% (Bitcoin's review of
+  // 15ac37e). usbSeenWake = 0 also restarts chargeState()'s settle clock.
+  void cableGone() {
+    if (usbSeenWake != 0 || chgFromT != 0 || chgLearned) cableOut();
+    usbSeenWake = 0;
+    chgSeenOn = false;
+  }
+
   // one battery model for the whole firmware: the glyph on the face and the
   // number in About read from this, so they cannot drift apart.
   // LiPo under a light load, approximated piecewise — the cell spends most
   // of its life on the flat part of the curve, so a straight 3.3-4.2 line
   // reports "half empty" while the watch is really near full.
-  // 0 = running on the cell, 1 = charging, 2 = on charge and terminated.
-  //
-  // The status line is read with a pull-up, so an UNCONNECTED pin also reads
-  // HIGH — indistinguishable from "charge complete". A watch plugged in at
-  // 71% would then claim to be full instantly, which is what it did. So HIGH
-  // only counts as terminated when the cell's voltage agrees; otherwise we
-  // assume charging, which is the safe reading and true far more often.
+  // CS_CELL (0) on the cell, CS_CHARGING (1), CS_FULL (2) the IC charged
+  // and stopped, CS_UNKNOWN (3) cable in but the IC says nothing usable.
+  // The decision, and why the voltage has no say in it: charge_state.h.
   int chargeState() {
     static uint32_t usbSeenMs = 0;        // this boot only; millis() resets
     pinMode(USB_DET_PIN, INPUT);
-    if (digitalRead(USB_DET_PIN) != 1) { usbSeenWake = 0; usbSeenMs = 0; chgSeenOn = false; return 0; }
+    if (digitalRead(USB_DET_PIN) != 1) {
+      cableGone();
+      usbSeenMs = 0;
+      return chargeVerdict(false, false, chgSeenOn, false);
+    }
     if (usbSeenWake == 0) { usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis(); }
     pinMode(CHG_STAT_PIN, INPUT_PULLUP);
     delayMicroseconds(60);
-    if (digitalRead(CHG_STAT_PIN) == LOW) { chgSeenOn = true; return 1; }   // charging
-
-    // CHG_STAT high means "not actively charging", which is true both of a
-    // finished charge and of the first moments after plugging in, before the
-    // IC has started. The voltage cannot break the tie: with USB attached the
-    // ADC reads the charger rail, not the resting cell, so it shows about
-    // 4.2 V the instant the cable goes in whatever the cell holds. That is
-    // why a watch at 60% jumped straight to 100%.
-    //
-    // So a terminated charge has to earn it: the cable has to have been in
-    // for a while, and only then does the voltage get a say.
-    // Two clocks, because neither runs in every case. wakeMin advances only
+    bool low = digitalRead(CHG_STAT_PIN) == LOW;
+    // A LOW then HIGH within the first minutes is a top-off or a glitch, not
+    // yet a finished charge: the cable has to have been in a while. Two
+    // clocks, because neither runs in every case. wakeMin advances only
     // on minute wakes, which stop while the watch is docked; millis() runs
     // while awake but resets on every boot, and a flat cell means a boot.
-    // Either reaching USB_SETTLE_MIN is enough. It was 25, which covered the
-    // IC's start-up many times over and cost a reflash on a full, plugged-in
-    // watch 25 minutes of a low figure: a charge IC starts within seconds of
-    // power, so a status still high minutes later means it has finished (or
-    // the cell is above its recharge threshold, which is full for us).
+    // Either reaching USB_SETTLE_MIN is enough.
     uint32_t onWakes = (wakeMin >= usbSeenWake) ? wakeMin - usbSeenWake : 0;
     uint32_t onMs    = millis() - usbSeenMs;
-    if (onWakes < USB_SETTLE_MIN &&
-        onMs < USB_SETTLE_MIN * 60UL * 1000UL) return 1;           // too soon
-    // A chip that was never seen charging on this plug-in has not finished
-    // a charge: it has not started one (a weak cable, a warm cell). Oct 18:
-    // plugged in at 3.70 V (25%), status idle, rail 3.915 V, and the
-    // calibration lifted that just past 4.05: "full" in 3 minutes. Without a
-    // charge seen, only a cell that is really at the top counts as full.
-    return (battVoltsTrue() >= (chgSeenOn ? 4.05f : 4.15f)) ? 2 : 1;
+    bool settled = onWakes >= USB_SETTLE_MIN ||
+                   onMs >= USB_SETTLE_MIN * 60UL * 1000UL;
+    return chargeVerdict(true, low, chgSeenOn, settled);
   }
 
   // one ADC sample moves a few points on noise; the median of five drops
@@ -5070,9 +5078,7 @@ public:
     return getBatteryVoltage();                   // fall back to the library
   }
 
-  float batteryVolts() {
-    float s[5];
-    for (int i = 0; i < 5; i++) { s[i] = rawVolts(); delay(2); }
+  static float median5(float *s) {
     for (int i = 1; i < 5; i++) {
       float k = s[i]; int j = i - 1;
       while (j >= 0 && s[j] > k) { s[j+1] = s[j]; j--; }
@@ -5081,12 +5087,40 @@ public:
     return s[2];
   }
 
+  float batteryVolts() {
+    float s[5];
+    for (int i = 0; i < 5; i++) { s[i] = rawVolts(); delay(2); }
+    return median5(s);
+  }
+
+  // A sample of the cell (raw, the median of five), or false. On the cable
+  // the ADC reads the charger's rail, and the cable can come and go during a
+  // sample, so chargeState() is asked before and after every one of the five
+  // reads: a cable seen at any point (an edge, a pulse in and out again, or a
+  // cable simply in) refuses the whole sample. Equal states at the two ends
+  // did not prove the reads between them were the cell's (Bitcoin's reviews
+  // of 15ac37e and 3a2a53c). Asking chargeState() rather than the pin keeps
+  // the plug-in history in step with what was seen.
+  bool cellVolts(float &v) {
+    float s[5];
+    for (int i = 0; i < 5; i++) {
+      if (chargeState() != CS_CELL) return false;
+      s[i] = rawVolts(); delay(2);
+    }
+    if (chargeState() != CS_CELL) return false;
+    v = median5(s);
+    return true;
+  }
+
   // the calibrated reading: what the cell would measure if the board's
   // divider matched the library's constant. Everything that reasons about
   // real lithium voltages must use this, not the raw figure.
-  float battVoltsTrue() {
+  float trueVolts(float raw) {
     float f = (battFullV > 3.0f) ? battFullV : 4.20f;
-    return batteryVolts() * (4.20f / f);
+    return raw * (4.20f / f);
+  }
+  float battVoltsTrue() {
+    return trueVolts(batteryVolts());
   }
 
   // the discharge curve, from a calibrated (true) cell voltage to 0..1
@@ -5196,8 +5230,8 @@ public:
   }
 
   float batteryPct() {
-    if (chargeState() == 2) return 1.0f;   // terminated: the guard now lives
-                                           // inside chargeState itself                         // terminated AND the cell agrees
+    if (chargeState() == CS_FULL) return 1.0f;   // the IC charged and stopped
+                                                 // (charge_state.h)
     return curvePct(battVoltsTrue());
   }
 
@@ -5212,12 +5246,25 @@ public:
         minVoltSeen = v; minVoltWake = wakeMin;
         minVoltFlags = (travelActive ? 1 : 0) | (inDocked ? 2 : 0);
       } }
-    int raw     = (int)(batteryPct() * 100.0f + 0.5f);
-    int rounded = ((raw + 2) / 5) * 5;
-    if (rounded > 100) rounded = 100;
-    if (rounded < 0)   rounded = 0;
-    int cs = chargeState();
+    // The figure on the cell comes from a sample of the cell and nothing
+    // else: cellVolts() refuses any sample during which a cable was seen, so
+    // a rail reading is never published as the cell's. Two tries; then, if
+    // the cable is in, the cable's path below (it reads no ADC), and if it
+    // is out but would not hold still, no figure this time rather than a
+    // wrong one.
+    int cs = chargeState(), rounded = 0;
     battEstimated = false;
+    if (cs == CS_CELL) {
+      float v = 0; bool ok = false;
+      for (int tries = 0; tries < 2 && !ok; tries++) ok = cellVolts(v);
+      cs = chargeState();
+      if (ok && cs == CS_CELL) {
+        int raw = (int)(curvePct(trueVolts(v)) * 100.0f + 0.5f);
+        rounded = ((raw + 2) / 5) * 5;
+        if (rounded > 100) rounded = 100;
+        if (rounded < 0)   rounded = 0;
+      } else if (cs == CS_CELL) return -1;
+    }
     if (chgFromT && !timeSane(chgFromT)) { chgFromT = 0; chgFromPct = -1; }
     if (runStartT && !timeSane(runStartT)) runStartT = 0;
     if (cs != 0 && chgFromT == 0) {
@@ -5229,7 +5276,7 @@ public:
       endRun(chgFromPct);
       Serial.printf("[chg] start at %d%%\n", chgFromPct);
     }
-    if (cs == 2) {                                     // the IC says finished
+    if (cs == CS_FULL) {                               // the IC says finished
       // Learn the rate from a real charge: only one with a decent span, so
       // the taper at the end does not dominate, and blended, so one odd
       // charge moves it half way and no further.
@@ -5249,9 +5296,12 @@ public:
       }
       shownBattPct = 100; return 100;
     }
-    if (cs == 1) {
-      // Charging. The ADC is on the charger rail, so anything derived from it
-      // describes the cable. Estimate instead, and say so (About shows ~).
+    if (cs == CS_CHARGING || cs == CS_UNKNOWN) {
+      // On the cable, not known full. The ADC is on the charger rail, so
+      // anything derived from it describes the cable. Estimate instead, and
+      // say so (About shows ~); the estimate never claims full (CHG_EST_CAP).
+      // UNKNOWN gets the same estimate, with no bolt on the glyph: the pin
+      // never said charging, so nothing here says it either.
       // Unknown start (a new watch, a wiped log): say so rather than guess.
       // Already finished once on this plug-in: this is the IC topping the
       // cell back up after it sagged, not a charge. Still full.
@@ -5261,20 +5311,18 @@ public:
       if (mins < 0) mins = 0;
       int est = chgFromPct + (int)(chgRate() * mins);
       est = ((est + 2) / 5) * 5;
-      if (est > CHG_EST_CAP) est = CHG_EST_CAP;
       if (est < chgFromPct) est = chgFromPct;
+      // the cap last, so nothing raises it again: plugged in at 100% (or a
+      // start above the cap) is still ~95, an estimate, not a claim of full
+      if (est > CHG_EST_CAP) est = CHG_EST_CAP;
       battEstimated = true;
       return est;
     }
-    if (chgFromT != 0) {
-      // Off the charger: measure the cell afresh. The latch only ever steps
-      // down on the cell, so without this a charge cut short left it stuck at
-      // the level from before the cable went in.
-      chgFromT = 0; chgFromPct = -1;
-      shownBattPct = rounded;
-      runStartT = rtcNow(); runStartPct = rounded; runProf = battProfile;
-      return rounded;
-    }
+    // Off the charger, cableOut() has ended the plug-in and cleared the latch,
+    // so this reading starts afresh (the latch only ever steps down on the
+    // cell, and a charge cut short would otherwise stay at the level from
+    // before the cable went in). It is also the run's first level.
+    if (runStartT && runStartPct < 0) runStartPct = rounded;
     if (shownBattPct < 0) { shownBattPct = rounded; return rounded; }
     // A real cell does not fall twenty points between two wakes. If it seems
     // to, that is a bad reading, not a battery — step down by twenty and let
@@ -5303,7 +5351,7 @@ public:
     bool known = (shown >= 0);           // -1: charging with nothing to go on
     float pct = known ? shown / 100.0f : 0.0f;
     int cs = chargeState();
-    bool charging = (cs == 1);           // the bolt means charging, not plugged in
+    bool charging = (cs == CS_CHARGING); // the bolt means charging, not plugged in
 
     display.drawRect(x, y, 14, 8, fg());
     display.fillRect(x + 14, y + 2, 2, 4, fg());   // terminal nub
@@ -8039,9 +8087,9 @@ public:
     // last hours with 4.1 V readings — and those are the shape of a charge,
     // not a discharge. The log exists to fit the percentage curve, and a
     // curve fitted to that is worse than no curve.
-    if ((wakeMin - vlogWake >= 60 || vlogWake == 0) && chargeState() == 0) {
+    float v = 0;                    // the median of five, of the cell only
+    if ((wakeMin - vlogWake >= 60 || vlogWake == 0) && cellVolts(v)) {
       vlogWake = wakeMin;
-      float v = batteryVolts();     // already the median of five
       vlog[vlogIdx] = (uint8_t)(v * 50.0f);
       // wrap explicitly: the index is a byte, and 256 is not a multiple of
       // the ring, so letting it overflow scrambled the order once in a while
@@ -8189,9 +8237,12 @@ public:
     // bump's sanitizeState(), then updateTempMode() on every good read).
     // If HOT ever comes back, move it into the final else, as COLD is.
     else if (tempMode == TEMP_HOT)  strcpy(tag, "HOT");   // the panel is told 25 C
-    else if (chargeState() != 0) strcpy(tag, "CHG");   // asleep on purpose, so
-                                                       // the cell gets the
-                                                       // charger's current
+    else if (chargeState() != 0)                       // asleep on purpose, so
+      strcpy(tag, chargeTag(chargeState()));           // the cell gets the
+                                                       // charger's current.
+                                                       // CHG only while the IC
+                                                       // says charging; USB
+                                                       // otherwise (charge_state.h)
     else if (!haveData) strcpy(tag, "DEMO");
     else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));
     else {
@@ -10300,7 +10351,8 @@ public:
   #endif
     // One line a minute while plugged in, readable as a timeline: minutes
     // on the cable, the chip's status pin (0 = charging, 1 = not), the
-    // watch's verdict (1 charging, 2 full), and the estimate on the face.
+    // watch's verdict (1 charging, 2 full, 3 unknown), and the estimate on
+    // the face.
     // The voltages are the charger's rail, not the cell, while plugged in.
     int shown = batteryPctShown();
     long onMin = chgFromT ? (long)(rtcNow() - chgFromT) / 60 : -1;
@@ -11891,18 +11943,21 @@ public:
     // the voltage is diagnostic, not decoration: a stuck percentage means
     // either the cell is not charging or the ADC is misreading it, and only
     // the raw figure separates those two
-    // On the cable the figure is the charger's, not the cell's: say so.
     // On the cable the voltage is the charger's rail (about 3.92 V whatever
-    // the cell holds), so it says nothing. Show the charge chip's own status
-    // pin instead, raw: CHARGING (pin low) or IDLE (finished, or not charging
-    // at all: a weak port or cable). Reopen About to read it again.
+    // the cell holds), so it says nothing. Say what the charge chip says
+    // instead (charge_state.h): CHARGING, FULL (it finished a charge it was
+    // seen doing), CHECKING (it stopped before the cable settled), or FULL
+    // UNKNOWN (it has said nothing on this plug-in). "IDLE" meant all of
+    // finished, not started, a weak port and a dead line at once, so it is
+    // gone. Reopen About to read it again.
     char tc[6] = "";                   // the case temperature, on the same line
     if (caseTempC != 99) snprintf(tc, 6, " %dC", caseTempC);
     if (cs == 0) display.printf("Pwr  bat %.2fV%s", batteryVolts(), tc);   // <=18
     else {
-      pinMode(CHG_STAT_PIN, INPUT_PULLUP); delayMicroseconds(60);
-      display.print(digitalRead(CHG_STAT_PIN) == LOW ? "USB  CHARGING" : "USB  IDLE");
-      display.print(tc);
+      const char *u = chargeAboutLine(cs, chgSeenOn);
+      display.print(u);
+      // the temperature only where it still fits: FULL UNKNOWN fills the line
+      if (strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX) display.print(tc);
     }
 
     y += 18; display.setCursor(0, y);
@@ -12215,10 +12270,13 @@ public:
     // about 100% from the instant the cable goes in, whatever the cell holds.
     // The rule was written for exactly this situation and was dead in it.
     //
-    // chargeState() == 2 means the charge IC has terminated AND the cell reads
-    // above 4.05 V after the cable has been in long enough to be believed.
-    // That is the only trustworthy "it is full" this watch has.
-    if (!force && chargeState() != 2) {
+    // CS_FULL means the charge IC was seen charging on this plug-in and has
+    // stopped, with the cable in long enough to believe it. That is the only
+    // trustworthy "it is full" this watch has (charge_state.h). A unit whose
+    // pin never goes LOW never gets there, so its dock opens only by hand:
+    // a button held while plugging in. Neither the rail voltage nor time on
+    // the cable opens it.
+    if (!force && chargeState() != CS_FULL) {
       Serial.printf("[dock] charge first: state %d %.2fV — sleeping so it fills\n",
                     chargeState(), batteryVolts());
       inDocked = false;
@@ -12242,7 +12300,7 @@ public:
     // Same rail problem as the gate above: batteryPct() cannot see the cell
     // while the cable is in. Terminated means full, anything else means keep
     // the radio quiet so the charge finishes sooner.
-    bool chargeSaver = (chargeState() != 2);
+    bool chargeSaver = (chargeState() != CS_FULL);
     WiFi.setSleep(chargeSaver);
     unsigned long lastChargeCheck = 0;
     { pinMode(CHG_STAT_PIN, INPUT_PULLUP);
@@ -12273,7 +12331,7 @@ public:
       // modem sleep and give back the realtime dock
       if (millis() - lastChargeCheck > 60000) {
         lastChargeCheck = millis();
-        bool want = (chargeState() != 2);
+        bool want = (chargeState() != CS_FULL);
         if (want != chargeSaver) {
           chargeSaver = want;
           WiFi.setSleep(chargeSaver);
@@ -12538,6 +12596,8 @@ public:
     Serial.println("[dock] exit (usb removed)");
     WiFi.mode(WIFI_OFF); btStop();
     inDocked = false;
+    cableGone();                     // seen to go: the plug-in ends here, not
+                                     // at whatever sample comes next
   }
 #endif
 
