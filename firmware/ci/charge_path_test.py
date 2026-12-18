@@ -48,8 +48,15 @@ if "  void cableGone() {" in src:            # every observed disconnect
 CARD = "  void drawChargeCard() {" in src
 if CARD:
     names += ["  bool chargeCardUp() {", "  void drawChargeCard() {"]
+if "  void drawFaceBodyOnce() {" in src:      # the one-draw wrapper round the face
+    names.append("  void drawFaceBody() {")
+    CARD_WRAP = True
+else:
+    CARD_WRAP = False
 names += ["  void downPressed() {", "  void upPressed() {"]
 methods = "\n".join(extract(n) for n in names)
+if CARD_WRAP:
+    methods = "#define HAVE_DRAW_WRAP 1\n" + methods
 if CARD:
     methods = "#define HAVE_CARD 1\n" + methods
 # the dock's entry, unchanged, up to its loop: who may open it
@@ -168,6 +175,10 @@ struct W {
   // the buttons and the dock (stubs round the sketch's own methods)
   bool dockAsked = false, forceFetch = false, fetchPending = false, heldLong = false;
   bool plugInNow = false;           // the sketch's member: this run saw the cable go in
+  // the face draw, stubbed round its wrapper: 0 leaves early (a QR view, an
+  // event), 1 reaches the bottom and its dock gate
+  int drawExit = 0;
+  void drawFaceBodyOnce() { if (drawExit == 1) dockEntry(); }
   int leftTo = -1, radioStarts = 0;
   uint32_t lastWalletMin = 0;
   int fg() { return 1; }
@@ -805,6 +816,75 @@ static void cardPath(float bfv) {
   snprintf(what, sizeof what, "card (battFullV %.2f): a button held through a replug forces the dock again", bfv);
   check(w.inDocked, what);
 
+  // Bitcoin's f7b5fe4 case: DOWN on the card, the cable out before the draw,
+  // the draw leaving early (an on-cell QR view), then a silent replug and a
+  // draw to the dock gate with no button and no new DOWN: no dock
+#ifdef HAVE_DRAW_WRAP
+  {
+    reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+    { W next; w = next; }
+    dispMode = 5; w.downPressed();
+    bool asked = w.dockAsked;
+    usbIn = false;
+    w.drawExit = 0; w.drawFaceBody();               // the QR early return
+    bool ended = !w.dockAsked;
+    usbIn = true; wake();                           // replugged, the IC silent
+    w.drawExit = 1; w.drawFaceBody();               // to the dock gate
+    snprintf(what, sizeof what, "card (battFullV %.2f): DOWN, unplug before the draw, a QR early return, a silent replug: no dock", bfv);
+    check(asked && ended && !w.inDocked && w.radioStarts == 0, what);
+    // the same without the draw: the unplug alone (cableGone) ends the ask
+    reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+    { W next; w = next; }
+    dispMode = 5; w.downPressed();
+    usbIn = false; w.chargeState();
+    bool goneEnds = !w.dockAsked;
+    usbIn = true; wake(); w.drawExit = 1; w.drawFaceBody();
+    snprintf(what, sizeof what, "card (battFullV %.2f): an observed unplug ends DOWN's ask; the replug opens no dock", bfv);
+    check(goneEnds && !w.inDocked, what);
+    // an early exit with the cable still in ends it too: the next draw, no new DOWN, no dock
+    reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+    { W next; w = next; }
+    dispMode = 5; w.downPressed();
+    w.drawExit = 0; w.drawFaceBody();
+    w.drawExit = 1; w.drawFaceBody();
+    snprintf(what, sizeof what, "card (battFullV %.2f): a draw that leaves early ends DOWN's ask; the next one opens no dock", bfv);
+    check(!w.inDocked && w.radioStarts == 0, what);
+    // positive controls through the same wrapper: DOWN, and a button held at plug-in
+    reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+    { W next; w = next; }
+    dispMode = 5; w.downPressed(); w.drawExit = 1; w.drawFaceBody();
+    bool downDocks = w.inDocked && !w.dockAsked;
+    reset(bfv); cellV = 3.80f; wake();
+    usbIn = true; heldButton = true; w.drawExit = 1; w.drawFaceBody();
+    snprintf(what, sizeof what, "card (battFullV %.2f): through the draw, DOWN docks, and a button held at plug-in docks", bfv);
+    check(downDocks && w.inDocked, what);
+  }
+#else
+  snprintf(what, sizeof what, "card (battFullV %.2f): DOWN's ask has no one-draw lifetime", bfv);
+  check(false, what);
+#endif
+  // a FULL with an unknown start: the top-up is still FULL
+  reset(bfv);
+  usbIn = true; statLow = true; wake(); minutes(12); wake();
+  statLow = false; minutes(1); Seen uf = wake();
+  statLow = true; minutes(1); Seen ut = wake();
+  std::string ku = card();
+  snprintf(what, sizeof what, "card (battFullV %.2f): FULL from an unknown start: the top-up is FULL / Topping up (%s)", bfv, ku.c_str());
+  check(uf.cs == 2 && ut.pct == 100 && has(ku, "Topping up"), what);
+  // and the replug after it: history reset, UNKNOWN, no Topping up
+  usbIn = false; w.chargeState(); usbIn = true; statLow = false; wake();
+  std::string kr = card();
+  snprintf(what, sizeof what, "card (battFullV %.2f): replugged after that FULL: UNKNOWN, no FULL history (%s)", bfv, kr.c_str());
+  check(has(kr, "USB POWER") && !has(kr, "Topping up") && !chgLearned, what);
+  // a FULL from a low start but too quick to learn from: still FULL on the top-up
+  reset(bfv);
+  cellV = 3.70f; wake();
+  usbIn = true; statLow = true; wake(); minutes(4); wake();    // under the 10 min a rate needs
+  statLow = false; minutes(1); wake();
+  statLow = true; minutes(1); Seen qt = wake();
+  snprintf(what, sizeof what, "card (battFullV %.2f): a FULL too quick to learn from: no rate, the top-up still 100", bfv);
+  check(learnedRate < 0 && qt.pct == 100 && chgLearned, what);
+
   // a FULL from above 60%: no rate learned, but the top-up is still FULL
   reset(bfv);
   cellV = 4.16f * bfv / 4.20f; Seen hi = wake();
@@ -873,16 +953,17 @@ checks.append(('strcpy(tag, "CHG")' not in src and "strcpy(tag, chargeTag(charge
                "tag: CHG only via chargeTag(), never on any cable"))
 # The charging card in the face and the buttons (Dec 18)
 if CARD:
-    body = extract("  void drawFaceBody() {")
+    body = extract("  void drawFaceBodyOnce() {" if "  void drawFaceBodyOnce() {" in src else "  void drawFaceBody() {")
     checks.append(("const bool card = chargeCardUp();" in body and "    if (card) drawChargeCard();\n    else {" in body and
                    "if (!card && dispMode == M_WALT && walletView > 0) {" in body,
                    "face: on the cable with the dock closed the card stands in for the body and the QR views"))
     checks.append(("const int8_t shownMode = card ? DRAWN_CARD : dispMode;" in body and
                    "(drawnMode == DRAWN_CARD) != card)\n      restExitFull = true;" in body,
                    "face: the card going up or coming down is a full refresh"))
-    checks.append((body.rstrip().endswith("dockAsked = false;                 // DOWN's ask, taken or not, ends here\n  }") or
-                   "    dockAsked = false;                 // DOWN's ask, taken or not, ends here\n  }" in body + "\n  }",
-                   "face: DOWN's dock ask ends with the draw, taken or not"))
+    checks.append(("  void drawFaceBody() {\n    drawFaceBodyOnce();\n    dockAsked = false;\n  }" in src and
+                   "dockAsked = false;" in extract("  void cableGone() {") and
+                   "drawFaceBodyOnce()" not in body.split("\n", 1)[1],
+                   "face: DOWN's dock ask ends with every draw, whatever its exit, and with an observed unplug"))
     back = extract("  bool backPressed() {")
     checks.append((back.split("\n")[1].strip() == "if (chargeCardUp()) return false;  // the charging card: nothing to cycle",
                    "buttons: BACK does nothing on the card, first thing"))

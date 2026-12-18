@@ -5032,6 +5032,7 @@ public:
     usbSeenWake = 0;
     chgSeenOn = false;
     plugInNow = false;
+    dockAsked = false;               // a DOWN on the card was for that plug-in
   }
   // This run saw the cable go in (chargeState() set it). Not RTC: a later
   // wake, a press on the charging card included, is not the plug-in, so a
@@ -8115,7 +8116,16 @@ public:
     }
     if (!prePaint) menuOnGlass = false;
   }
+  // DOWN's dock ask (dockAsked) lives for one draw: whichever way the draw
+  // leaves (the QR views, an event card, a rest, the wallet sweep, the dock
+  // gate at the bottom), it ends here. A stale ask outliving its draw opened
+  // the dock on a later silent replug with no new DOWN (Bitcoin's review of
+  // #49 at f7b5fe4). cableGone() ends it too.
   void drawFaceBody() {
+    drawFaceBodyOnce();
+    dockAsked = false;
+  }
+  void drawFaceBodyOnce() {
     sanitizeState();
     if (shipMode) {                     // USB in: out of the box. Anything else
       if (usbPresent()) { leaveShipMode("usb"); bootGenesis(); firstStartWifi(); }
@@ -9057,7 +9067,6 @@ public:
       if (digitalRead(USB_DET_PIN) == 1) dockedLoop();
     }
     #endif
-    dockAsked = false;                 // DOWN's ask, taken or not, ends here
   }
 
   // ---------------- menu: stock items + Timezone ----------------
