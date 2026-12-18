@@ -75,6 +75,11 @@ watchy="$libs/Watchy/src"
   -c "$here/case_temp_test.cpp" -o "$tmp/case_temp_test.o"
 "$cxx" -o "$tmp/case_temp_test" "$tmp/case_temp_test.o" "$tmp/bma4.o"
 "$tmp/case_temp_test"
+# and the out-of-charge check (rest_guard.h): the old check's cases, the
+# brownout rest, and where the sketch calls it
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+  "$here/rest_guard_test.cpp" -o "$tmp/rest_guard_test"
+"$tmp/rest_guard_test" "$sketch/BitcoinChronograph.ino"
 
 arduino-cli compile \
   --fqbn "$FQBN" \

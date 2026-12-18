@@ -36,6 +36,7 @@
 #include <Bitcoin.h>            // uBitcoin: watch-only address derivation
 #include <Hash.h>               // uBitcoin: doubleSha, for the genesis boot
 #include "case_temp.h"          // the case temperature and its modes
+#include "rest_guard.h"         // out of charge: when the watch stops
 #include "qrcodegen_local.h"    // ricmoo/QRCode, vendored into the sketch
                                 // folder because the ESP32 core ships its
                                 // own qrcode.h that shadows the library
@@ -542,10 +543,14 @@ RTC_DATA_ATTR double   travelPastPrice = 0;   // real price at the travelled
 RTC_DATA_ATTR long     travelPastFor   = -1;  // height, fetched once on
                                               // arrival. The table is only
                                               // the fallback for no network
-RTC_DATA_ATTR bool     resting       = false;  // the cell ran out and the
-                                               // panel is holding its last
-                                               // image; wake only to check
-                                               // whether a charger arrived
+RTC_DATA_ATTR uint8_t  resting       = RESTING_NO;  // the cell ran out (or
+                                               // browned out) and the panel
+                                               // is holding its last image;
+                                               // wake only to check whether
+                                               // a charger arrived. One byte
+                                               // where the bool was: the
+                                               // layout does not move
+                                               // (rest_guard.h)
 RTC_DATA_ATTR uint32_t candleWake    = 0;      // wakeMin each slow tier was
 RTC_DATA_ATTR uint32_t goldWake      = 0;      // last fetched OK; 0 = never
 RTC_DATA_ATTR uint32_t slowWake      = 0;
@@ -6449,7 +6454,7 @@ public:
     // MIN/BLK readout are computed from it, so a garbage value moves the
     // 2028 halving by months without anything looking obviously broken.
     avgBlockSec = 600;
-    joeCardsSeen = false; joeLastStep = 0; captivePortal = false; resting = false;
+    joeCardsSeen = false; joeLastStep = 0; captivePortal = false; resting = RESTING_NO;
     chgSeenOn = false;
     for (int i = 0; i < 6; i++) { fiMkt[i] = 0; fiMktBase[i] = 0; fiMktDate[i] = 0; }
     for (int i = 0; i < 6; i++) { fiMkt3[i] = 0; fiMkt10[i] = 0; }
@@ -8004,18 +8009,29 @@ public:
     // anything else is drawn, because a panel refresh at 3.3 V is exactly
     // what browns the chip out mid-frame and leaves half an image on the
     // glass. Once resting, wakes only look for a charger.
+    // A brownout reset on the cell rests too, and stays resting until a
+    // charger is seen: unloaded, that cell reads fine again, and every true
+    // boot goes straight to the radio, which is what browned it out
+    // (Dec 18: a boot loop at WIFI SEARCHING until the cell was flat).
+    // The decision and its cases: rest_guard.h.
     {
-      int cs = chargeState();
-      if (cs != 0 && resting) {           // plugged in: back to life
-        resting = false;
-      } else if (cs == 0 && battVoltsTrue() < 3.36f &&
-                 // a cold cell sags without being empty: believe it only
-                 // when the next wake reads low too
-                 // (once resting, stay: the count would wrap at 255)
-                 (tempMode != TEMP_COLD || resting || ++coldLowVolt >= 2)) {
-        if (!resting) { resting = true; restingScreen(); }
-        return;                           // nothing else gets drawn
-      } else if (tempMode == TEMP_COLD && battVoltsTrue() >= 3.36f) coldLowVolt = 0;
+      int g = restGuard(resting, coldLowVolt, chargeState() != 0,
+                        esp_reset_reason() == ESP_RST_BROWNOUT,
+                        tempMode == TEMP_COLD,
+                        [this]() { return battVoltsTrue(); });
+      if (g == RG_PAINT) {
+        if (resting == RESTING_BROWNOUT)
+          Serial.println("[batt] brownout reset on the cell: resting until a charger");
+        restingScreen();
+      }
+      if (g != RG_GO) {
+        // nothing else gets drawn, and nothing else may be sent: a minute
+        // wake's closing partial (drawWatchFace) would put a buffer that
+        // nobody drew this wake over the resting screen. A full (the
+        // resting screen's own) already sets this; a hold sets it here.
+        justFull = true;
+        return;
+      }
     }
 
     if (dispMode == M_JOE) { drawJoeFace(); return; }
