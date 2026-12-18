@@ -29,12 +29,10 @@ enum { PX_STEP_OFF = 0, PX_STEP_USD = 1, PX_STEP_PCT = 2 };
 #define PX_PCT10_MIN         1         // 0.1 %, for 24H and STEP in %
 #define PX_PCT10_MAX       250         // 25.0 %
 #define PX_PCT10_DEF        10         // 1.0 %
-#define PX24_FRESH_MIN      45         // candles older than this: no 24H.
-                                       // With the day-ago close chosen
-                                       // within 30 min of 24 h back, the
-                                       // baseline is within 75 min of 24 h
-                                       // before the price it meets. The
-                                       // dock refreshes candles at <= 45 min
+#define PX24_FRESH_MIN      90         // candles fetched longer ago than
+                                       // this: no 24H. The day-ago close's
+                                       // own time is checked apart from
+                                       // this, at every price (price_input.h)
 
 // 24H latch bits (px24State)
 #define PX24_UP     0x01               // rang on the way up, not re-armed yet
@@ -80,10 +78,10 @@ static inline int pxStepMove(float *anchor, double usd, uint8_t unit,
   return dir;
 }
 
-// 24H's day-ago close is good enough to ring on: the last accepted candle
-// answer gave one (full: price_input.h's pxDayAgoClose found the close
-// nearest 24 h back), and that answer is at most PX24_FRESH_MIN minutes old
-// on the wake clock (candleWake is stamped only when an answer is accepted).
+// 24H's day-ago close may be used: one was found (full: price_input.h's
+// pxSelectDayAgo, at this price's time), and the candle answer it came from
+// is at most PX24_FRESH_MIN minutes old on the wake clock (candleWake is
+// stamped only when an answer is accepted).
 static inline bool px24DayOk(bool full, uint32_t candleWake, uint32_t wakeMin) {
   return full && candleWake != 0 && wakeMin >= candleWake &&
          wakeMin - candleWake <= PX24_FRESH_MIN;

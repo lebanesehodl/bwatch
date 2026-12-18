@@ -8,6 +8,9 @@
 // the same functions the sketch calls. Exit status: the number of failures.
 #include <stdio.h>
 #include <string>
+#include <vector>
+#include <utility>
+#include <algorithm>
 #include "price_input.h"
 
 static int fails = 0, checks = 0;
@@ -79,212 +82,257 @@ static void testRates() {
 }
 
 // A candle answer: n rows newest first from start s0, an hour apart, every
-// close `close` unless closeAt gives row k its own. Text exactly as built.
+// close `close` unless `odd` gives row k its own token. Text exactly as built.
 struct Rows {
   int n = 30; int64_t s0 = 1800000000LL;
   std::string close = "100000";
   int odd = -1; std::string oddClose;           // one row's close token
-  int dup = -1;                                 // row k takes row k-1's start
+  int dup = -1;                                 // row k repeats row k-1's start
   int skip = -1;                                // row k and after: one hour more
+  int swap = -1;                                // rows k and k+1 change places
   bool distinct = false;                        // close = 100000 + k
 };
 static std::string candles(const Rows &r) {
-  std::string b = "[";
+  std::vector<std::string> rows;
   for (int k = 0; k < r.n; k++) {
     int64_t t = r.s0 - 3600LL * k;
     if (k == r.dup) t += 3600;
     if (r.skip >= 0 && k >= r.skip) t -= 3600;
     std::string c = r.distinct ? std::to_string(100000 + k) : r.close;
     if (k == r.odd) c = r.oddClose;
-    if (k) b += ",";
-    b += "[" + std::to_string((long long)t) + ",90000,110000,100000," + c + ",1.5]";
+    rows.push_back("[" + std::to_string((long long)t) + ",90000,110000,100000," + c + ",1.5]");
   }
+  if (r.swap >= 0 && r.swap + 1 < r.n) std::swap(rows[r.swap], rows[r.swap + 1]);
+  std::string b = "[";
+  for (size_t k = 0; k < rows.size(); k++) { if (k) b += ","; b += rows[k]; }
   return b + "]";
 }
 
-static bool accept(const std::string &b, int64_t now, float *base, bool *full, PxCandles *c = nullptr) {
-  PxCandles tmp;
-  return pxAcceptCandles(b.c_str(), b.size(), now, c ? c : &tmp, base, full);
+struct Got { bool ok; float base; bool full; PxCandles c; PxDayRefs refs; };
+static Got accept(const std::string &b, int64_t now) {
+  Got g; g.base = -1; g.full = true; g.refs.n = 99;
+  g.ok = pxAcceptCandles(b.c_str(), b.size(), now, &g.c, &g.refs, &g.base, &g.full);
+  return g;
 }
 
-static void testCandles() {
-  const int64_t S0 = 1800000000LL, NOW = S0 + 1800;   // half way through the newest hour
-  float base; bool full; PxCandles c;
+static const int64_t S0 = 1800000000LL;          // newest bucket's start
+static const int64_t NOW = S0 + 1800;            // half way through it
+
+static void testCandleShape() {
   Rows r;
-  check(accept(candles(r), NOW, &base, &full, &c) && full && base == 100000.0f && c.rows == 30 && c.total == 30,
-        "candles: control, 30 rows");
-  // which row: the close nearest now - 24 h, ties to the later
-  r.distinct = true;
-  check(accept(candles(r), NOW, &base, &full) && base == 100024.0f,
-        "candles: at :30, row 24's close (24 h back exactly half an hour either way: the later)");
-  check(accept(candles(r), S0 + 600, &base, &full) && base == 100025.0f,
-        "candles: at :10, row 25's close (23 h 50 m... 24 h 10 m: the nearer)");
-  check(accept(candles(r), S0 + 3000, &base, &full) && base == 100024.0f,
-        "candles: at :50, row 24's close");
-  check(accept(candles(r), S0, &base, &full) && base == 100025.0f,
-        "candles: on the hour, row 25 closes exactly 24 h back");
-  // Bitcoin's 26 rows: row 23 (22.5 h back) dipped to 95,000; 24 h back it was 100,000
-  { Rows b; b.n = 26; b.odd = 23; b.oddClose = "95000";
-    check(accept(candles(b), NOW, &base, &full) && base == 100000.0f,
-          "candles: the day-ago close, not the 24th row's (Bitcoin's 26 rows)"); }
-  // only 24 rows: no row closes near 24 h back, so no baseline (and no stale one)
-  { Rows b; b.n = 24;
-    check(accept(candles(b), NOW, &base, &full) && !full && base == 0,
-          "candles: 24 rows cannot reach 24 h back at :30"); }
-  // the tolerance edge: rows 0..23 then a gap, so the only candidate is row 24 shifted
-  { Rows b; b.n = 30; b.skip = 24;               // row 24 closes 1 h earlier: 25 h back
-    check(accept(candles(b), NOW, &base, &full) && !full, "candles: a gap before the day-ago row"); }
-  { Rows b; b.n = 30; b.dup = 10;
-    check(accept(candles(b), NOW, &base, &full) && !full && base == 0, "candles: a repeated hour breaks the run"); }
-  { Rows b; b.n = 30; b.skip = 10;
-    check(accept(candles(b), NOW, &base, &full) && !full, "candles: a missing hour breaks the run"); }
-  // exactly 30 min off is in, 30 min and 1 s is out. With rows 0..24 only,
-  // row 24 is the one candidate, and it closes 3600 - (now - s0) s late
-  { Rows b; b.distinct = true; b.n = 25;
-    check(accept(candles(b), S0 + 1800, &base, &full) && full && base == 100024.0f,
-          "candles: half an hour off is in");
-    check(accept(candles(b), S0 + 1799, &base, &full) && !full,
-          "candles: half an hour and a second is out"); }
-  // the newest row must be current
-  { Rows b; b.s0 = NOW - 7L * 86400;
-    check(accept(candles(b), NOW, &base, &full) && !full && base == 0, "candles: a week-old window"); }
-  { Rows b; b.s0 = NOW + 7L * 86400;
-    check(accept(candles(b), NOW, &base, &full) && !full, "candles: a window a week ahead"); }
-  { Rows b; b.s0 = NOW - PX_NEWEST_AGE_S - 1;
-    check(accept(candles(b), NOW, &base, &full) && !full, "candles: newest row 2 h 0 m 1 s old"); }
-  { Rows b; b.s0 = NOW - PX_NEWEST_AGE_S + 1800;
-    check(accept(candles(b), NOW, &base, &full) && full, "candles: newest row 1 h 30 m old is fine"); }
-  { Rows b; b.s0 = NOW + PX_NEWEST_AHEAD_S + 1;
-    check(accept(candles(b), NOW, &base, &full) && !full, "candles: newest row 15 m 1 s ahead"); }
-  { Rows b; b.s0 = NOW + PX_NEWEST_AHEAD_S;
-    check(accept(candles(b), NOW, &base, &full) && full, "candles: newest row 15 m ahead (a clock off)"); }
-  check(accept(candles(r), 0, &base, &full) && !full, "candles: no clock, no baseline");
-  // closes that are not prices: the whole answer is refused
+  Got g = accept(candles(r), NOW);
+  check(g.ok && g.full && g.base == 100000.0f && g.c.rows == 30 && g.c.total == 30, "candles: control, 30 rows");
+  // closes that are not prices: the whole answer is refused, and nothing changes
   const char *badClose[] = { "0", "-1", "-0", "\"100000oops\"", "\"100000\"", "null", "true",
                              "1e400", "NaN", "100000oops", "", "1.", ".5", "01", "+1" };
   for (const char *bc : badClose) {
-    for (int at : { 0, 23, 24, 29 }) {
+    for (int at : { 0, 23, 24, 25, 29 }) {
       Rows b; b.odd = at; b.oddClose = bc;
-      base = -1; full = true;
-      check(!accept(candles(b), NOW, &base, &full) && base == -1 && full,
+      Got x = accept(candles(b), NOW);
+      check(!x.ok && x.base == -1 && x.full && x.refs.n == 99,
             "candles: a bad close anywhere refuses the answer, and changes nothing");
     }
   }
-  { Rows b; b.odd = 24; b.oddClose = "1e5";
-    check(accept(candles(b), NOW, &base, &full) && base == 100000.0f, "candles: 1e5 is 100000, not 15"); }
-  // the start time: a non-negative integer
-  check(!accept("[[1800000000.5,1,2,3,4,5],[1799996400,1,2,3,4,5]]", NOW, &base, &full), "candles: a fractional start");
-  check(!accept("[[1.8e9,1,2,3,4,5],[1799996400,1,2,3,4,5]]", NOW, &base, &full), "candles: an exponent start");
-  check(!accept("[[-1,1,2,3,4,5],[-3601,1,2,3,4,5]]", NOW, &base, &full), "candles: a negative start");
-  check(!accept("[[\"1800000000\",1,2,3,4,5],[1799996400,1,2,3,4,5]]", NOW, &base, &full), "candles: a quoted start");
+  { Rows b; b.odd = 25; b.oddClose = "1e5";
+    Got x = accept(candles(b), NOW);
+    check(x.ok && x.base == 100000.0f, "candles: 1e5 is 100000, not 15"); }
+  // the start time: a positive integer, lower than the row before
+  check(!accept("[[1800000000.5,1,2,3,4,5],[1799996400,1,2,3,4,5]]", NOW).ok, "candles: a fractional start");
+  check(!accept("[[1.8e9,1,2,3,4,5],[1799996400,1,2,3,4,5]]", NOW).ok, "candles: an exponent start");
+  check(!accept("[[-1,1,2,3,4,5],[-3601,1,2,3,4,5]]", NOW).ok, "candles: a negative start");
+  check(!accept("[[3600,1,2,3,4,5],[0,1,2,3,4,5]]", NOW).ok, "candles: a zero start");
+  check(!accept("[[\"1800000000\",1,2,3,4,5],[1799996400,1,2,3,4,5]]", NOW).ok, "candles: a quoted start");
+  { Rows b; b.dup = 10; check(!accept(candles(b), NOW).ok, "candles: an hour twice is refused"); }
+  { Rows b; b.swap = 12; check(!accept(candles(b), NOW).ok, "candles: rows out of order are refused"); }
+  { Rows b; b.skip = 10; Got x = accept(candles(b), NOW);
+    check(x.ok, "candles: a missing hour is still an answer (Coinbase leaves empty hours out)"); }
   // the shape
-  check(!accept("[[1800000000,1,2,3,4],[1799996400,1,2,3,4]]", NOW, &base, &full), "candles: five fields");
-  check(!accept("[[1800000000,1,2,3,4,5,6],[1799996400,1,2,3,4,5,6]]", NOW, &base, &full), "candles: seven fields");
-  check(!accept("[]", NOW, &base, &full), "candles: no rows");
-  check(!accept("[[1800000000,1,2,3,4,5]]", NOW, &base, &full), "candles: one row is no chart");
-  check(!accept("{\"message\":\"rate limited\"}", NOW, &base, &full), "candles: an error object");
-  check(!accept("[[[1800000000,1,2,3,4,5]]]", NOW, &base, &full), "candles: nested arrays");
-  check(!accept("[[1800000000,1,2,3,4,5],,[1799996400,1,2,3,4,5]]", NOW, &base, &full), "candles: an empty element");
-  check(!accept("[[1800000000,1,2,3,4,5],[1799996400,1,2,3,4,5],]", NOW, &base, &full), "candles: a trailing comma");
-  check(accept(" \r\n[ [1800000000 , 1,2,3,4,5] ,\n[1799996400,1,2,3,4,5] ] \n", NOW, &base, &full),
+  check(!accept("[[1800000000,1,2,3,4],[1799996400,1,2,3,4]]", NOW).ok, "candles: five fields");
+  check(!accept("[[1800000000,1,2,3,4,5,6],[1799996400,1,2,3,4,5,6]]", NOW).ok, "candles: seven fields");
+  check(!accept("[]", NOW).ok, "candles: no rows");
+  check(!accept("[[1800000000,1,2,3,4,5]]", NOW).ok, "candles: one row is no chart");
+  check(!accept("{\"message\":\"rate limited\"}", NOW).ok, "candles: an error object");
+  check(!accept("[[[1800000000,1,2,3,4,5]]]", NOW).ok, "candles: nested arrays");
+  check(!accept("[[1800000000,1,2,3,4,5],,[1799996400,1,2,3,4,5]]", NOW).ok, "candles: an empty element");
+  check(!accept("[[1800000000,1,2,3,4,5],[1799996400,1,2,3,4,5],]", NOW).ok, "candles: a trailing comma");
+  check(accept(" \r\n[ [1800000000 , 1,2,3,4,5] ,\n[1799996400,1,2,3,4,5] ] \n", NOW).ok,
         "candles: whitespace between tokens is fine");
-  check(!accept(candles(r) + "x", NOW, &base, &full), "candles: something after the array");
-  check(!accept(candles(r) + "[]", NOW, &base, &full), "candles: a second array");
-  check(accept(candles(r) + " \r\n", NOW, &base, &full), "candles: whitespace after the array is fine");
+  check(!accept(candles(r) + "x", NOW).ok, "candles: something after the array");
+  check(!accept(candles(r) + "[]", NOW).ok, "candles: a second array");
+  check(accept(candles(r) + " \r\n", NOW).ok, "candles: whitespace after the array is fine");
   // cut off anywhere: every proper prefix is refused, and changes nothing
   { std::string whole = candles(r);
-    int accepted = 0;
+    int taken = 0;
     for (size_t k = 0; k < whole.size(); k++) {
-      base = -1; full = true;
-      if (accept(whole.substr(0, k), NOW, &base, &full) || base != -1 || !full) accepted++;
+      Got x = accept(whole.substr(0, k), NOW);
+      if (x.ok || x.base != -1 || !x.full || x.refs.n != 99) taken++;
     }
-    check(accepted == 0, "candles: no cut-off answer is taken, at any of its bytes"); }
-  // Bitcoin's cut: after the 24th close's comma
-  { Rows b; b.n = 24; std::string t = candles(b); t.resize(t.size() - 3);
-    check(!accept(t, NOW, &base, &full), "candles: cut after the 24th close"); }
+    check(taken == 0, "candles: no cut-off answer is taken, at any of its bytes"); }
   // 300 rows, as Coinbase sends: all checked, 30 kept
-  { Rows b; b.n = 300;
-    check(accept(candles(b), NOW, &base, &full, &c) && c.total == 300 && c.rows == PX_CANDLE_KEEP && full,
-          "candles: 300 rows"); 
+  { Rows b; b.n = 300; Got x = accept(candles(b), NOW);
+    check(x.ok && x.c.total == 300 && x.c.rows == PX_CANDLE_KEEP && x.full, "candles: 300 rows");
     b.odd = 250; b.oddClose = "0";
-    check(!accept(candles(b), NOW, &base, &full), "candles: a bad close in row 250 still refuses it"); }
+    check(!accept(candles(b), NOW).ok, "candles: a bad close in row 250 still refuses it"); }
   { std::string big = candles(r); big += std::string(PX_CANDLES_MAX_BYTES, ' ');
-    check(!accept(big, NOW, &base, &full), "candles: over the byte cap"); }
+    check(!accept(big, NOW).ok, "candles: over the byte cap"); }
 }
 
-// The alerts Bitcoin showed firing at 7c733d8, through what the sketch runs:
-// pxParseRates -> priceObserved's pxObserve, and pxAcceptCandles ->
-// candleWake -> px24DayOk -> px24Step.
-static void testFalseAlerts() {
-  // TARGET BELOW 95,000 must not ring on these
-  const char *bodies[] = {
-    R"({"data":{"currency":"BTC","rates":{"USD":"94000oops"}}})",
-    R"({"data":{"currency":"USD","rates":{"USD":"1"}}})",
-    R"({"data":{"rates":{"USD":"94000"}}})",
-    R"({"data":{"currency":"BTC","rates":{"USD":"NaN"}}})",
-    R"({"data":{"currency":"BTC","rates":{"EUR":"90000"}}})",
-  };
-  for (const char *b : bodies) {
-    float fresh[3];
-    pxParseRates(b, strlen(b), CODES, 3, fresh);
-    uint32_t target = 95000;
-    check(!pxTargetStep(&target, PX_BELOW, fresh[0]) && target == 95000, "false alert: TARGET BELOW stays set");
+// The day-ago close: exact at now - 24 h, or the nearer of a consecutive
+// pair around it, ties to the earlier, chosen again at every price. Row k's
+// close is at s0 + 3600 - 3600 k: row 25's at s0 - 86400, row 24's an hour on.
+static void testDayAgo() {
+  Rows d; d.distinct = true;                  // row k closes at 100000 + k
+  // which close, by where now falls in the newest hour
+  check(accept(candles(d), S0).base == 100025.0f, "day-ago: on the hour, row 25's close is exactly 24 h back");
+  check(accept(candles(d), S0 + 600).base == 100025.0f, "day-ago: at :10, the nearer is row 25 (10 min)");
+  check(accept(candles(d), S0 + 1799).base == 100025.0f, "day-ago: at :29:59, still row 25");
+  check(accept(candles(d), S0 + 1800).base == 100025.0f, "day-ago: at :30, a tie: the earlier, row 25");
+  check(accept(candles(d), S0 + 1801).base == 100024.0f, "day-ago: at :30:01, row 24");
+  check(accept(candles(d), S0 + 3000).base == 100024.0f, "day-ago: at :50, row 24 (10 min)");
+  check(accept(candles(d), S0 + 3600).base == 100024.0f, "day-ago: at the next hour, row 24 exactly");
+  // Bitcoin's 26 rows: the 24th row (22.5 h back) dipped to 95,000; 24 h back it was 100,000
+  { Rows b; b.n = 26; b.odd = 23; b.oddClose = "95000";
+    Got x = accept(candles(b), NOW);
+    check(x.ok && x.full && x.base == 100000.0f, "day-ago: 26 rows bracket 24 h back, not the 22.5 h row"); }
+  // a short window has no close near 24 h back: no baseline, and no old one either
+  { Rows b; b.n = 24; Got x = accept(candles(b), NOW);
+    check(x.ok && !x.full && x.base == 0, "day-ago: 24 rows cannot reach 24 h back at :30"); }
+  { Rows b; b.n = 25; Got x = accept(candles(b), S0 + 1800);
+    check(x.ok && !x.full, "day-ago: rows 0-24 only at :30: one side of the bracket, refused");
+    x = accept(candles(b), S0 + 3600);
+    check(x.ok && x.full, "day-ago: rows 0-24 only at the next hour: row 24 is exact"); }
+  // a missing hour at the bracket fails closed: 04:00 and 06:00 do not make 04:30
+  { Rows b; b.skip = 25; b.distinct = true;     // row 25 closes 2 h before row 24
+    Got x = accept(candles(b), NOW);
+    check(x.ok && !x.full && x.base == 0, "day-ago: a pair two hours apart is no bracket");
+    x = accept(candles(b), S0 + 3600);
+    check(x.ok && x.full && x.base == 100024.0f, "day-ago: an exact close still stands beside a gap"); }
+  // a lone close near the point is not enough, however near: 60 min, 59 min, 1 s
+  { const char *lone = "[[1800000000,1,2,3,100000,1],[1799996400,1,2,3,100000,1],[1799917200,1,2,3,95000,1]]";
+    // the last row closes at 1799920800 = S0 - 79200
+    check(accept(lone, S0 - 79200 + 86400).base == 95000.0f, "day-ago: a lone close exactly on time");
+    check(accept(lone, S0 - 79200 + 86400 + 3600).base == 0, "day-ago: a lone close 60 min off, no bracket");
+    check(accept(lone, S0 - 79200 + 86400 + 3601).base == 0, "day-ago: a lone close 60 min 1 s off");
+    check(accept(lone, S0 - 79200 + 86400 + 1).base == 0, "day-ago: a lone close 1 s off"); }
+  // the clock: none, unset (2000-01-01), or nonsense
+  for (int64_t bad : { (int64_t)0, (int64_t)946684800, (int64_t)-5, (int64_t)PX_UTC_MAX }) {
+    Got x = accept(candles(d), bad);
+    check(x.ok && !x.full && x.base == 0 && x.refs.n == 0, "day-ago: no usable clock, no baseline");
   }
+  // an unset clock with candles that agree with it (both in 2000): still none
+  { Rows b; b.s0 = 946684800LL; Got x = accept(candles(b), b.s0 + 1800);
+    check(x.ok && !x.full && x.refs.n == 0, "day-ago: an unset clock keeps no closes, even matching ones");
+    PxDayRefs r; r.n = 2;                     // as RTC memory could hold them
+    r.ref[0] = (uint32_t)(b.s0 + 1800 - 86400 + 600); r.close[0] = 90000;
+    r.ref[1] = (uint32_t)(b.s0 + 1800 - 86400 - 3000); r.close[1] = 91000;
+    check(pxSelectDayAgo(&r, b.s0 + 1800) == 0, "day-ago: an unset clock chooses nothing, whatever is kept"); }
+  // a window from another week has nothing near 24 h back
+  { Rows b; b.s0 = NOW - 7L * 86400; check(!accept(candles(b), NOW).full, "day-ago: a week-old window"); }
+  { Rows b; b.s0 = NOW + 7L * 86400; check(!accept(candles(b), NOW).full, "day-ago: a window a week ahead"); }
+  // chosen again at every price, from the closes kept at the fetch
+  { Got x = accept(candles(d), NOW);           // fetched at :30 of the newest hour
+    check(x.refs.n >= 4 && x.refs.n <= PX_REF_N, "day-ago: a handful of closes kept");
+    check(pxSelectDayAgo(&x.refs, NOW) == 100025.0f, "day-ago again: at the fetch, row 25 (tie: earlier)");
+    check(pxSelectDayAgo(&x.refs, NOW + 600) == 100024.0f, "day-ago again: 10 min on, row 24 is nearer");
+    check(pxSelectDayAgo(&x.refs, NOW + 3600) == 100024.0f, "day-ago again: an hour on, tie: row 24, the earlier");
+    check(pxSelectDayAgo(&x.refs, NOW + 3601) == 100023.0f, "day-ago again: an hour and 1 s on, row 23");
+    check(pxSelectDayAgo(&x.refs, NOW + 5400) == 100023.0f, "day-ago again: 90 min on, row 23 exactly");
+    check(pxSelectDayAgo(&x.refs, NOW + 5400 + 3600 + 1) == 0, "day-ago again: beyond the closes kept, none");
+    check(pxSelectDayAgo(&x.refs, NOW - 3600 - 1) == 0, "day-ago again: before them, none");
+    check(pxSelectDayAgo(&x.refs, 0) == 0, "day-ago again: no clock, none"); }
+}
+
+// Bitcoin's boundary cases (boundary_review.py at 7c733d8: 16 checks, 12
+// failed there), kept here through the functions the sketch calls. Its
+// 24-row positive control belonged to the old 24th-row rule: under the
+// day-ago rule a current 24-row answer has no close near 24 h back, so it
+// is a negative here, and the positive control is 26 rows that bracket it.
+static void testBitcoinCases() {
+  auto run = [](const std::string &body, float *dayAgoOut) {
+    float dayAgo = 80000; bool full = true;      // a baseline accepted 999 min ago
+    uint32_t candleWake = 1, wakeMin = 1000;
+    PxCandles c; PxDayRefs refs; refs.n = 0;
+    if (pxAcceptCandles(body.c_str(), body.size(), NOW, &c, &refs, &dayAgo, &full))
+      candleWake = wakeMin;                      // fetchAll stamps only an accepted answer
+    bool eligible = px24DayOk(full, candleWake, wakeMin);
+    uint8_t s = PX24_SEEDED;
+    int alarm = px24Step(&s, 50, 100000, dayAgo, eligible);
+    if (dayAgoOut) *dayAgoOut = dayAgo;
+    return std::make_pair(eligible, alarm);
+  };
+  auto bc = [](long shift, int dup, const char *oldest) {     // boundary_review's candles()
+    std::string b = "[";
+    for (int i = 0; i < 24; ++i) {
+      if (i) b += ",";
+      long t = 1800000000L + shift - 3600L * (i == dup ? i - 1 : i);
+      b += "[" + std::to_string(t) + ",90000,110000,100000," + (i == 23 ? oldest : "100000") + ",1]";
+    }
+    return b + "]";
+  };
+  float d;
+  std::string full26 = bc(0, -1, "95000"); full26.pop_back();
+  full26 += ",[1799913600,100000,100000,100000,100000,1],[1799910000,100000,100000,100000,100000,1]]";
+  auto r = run(full26, &d);
+  check(r.first && r.second == 0 && d == 100000.0f, "bitcoin: valid 26 bracketing rows eligible, no alarm (was: 24 rows)");
+  check(!run(bc(0, -1, "100000"), nullptr).first, "bitcoin: a current 24-row window is a short window, not eligible");
+  r = run(bc(0, -1, "0"), &d);     check(!r.first && r.second == 0, "bitcoin: zero oldest must not revive stale baseline");
+  r = run(bc(0, -1, "-1"), &d);    check(!r.first && r.second == 0, "bitcoin: negative oldest must not revive stale baseline");
+  r = run(bc(0, 10, "100000"), &d); check(!r.first && r.second == 0, "bitcoin: duplicate interior hour is not a full day");
+  r = run(bc(-7L * 86400, -1, "100000"), &d); check(!r.first && r.second == 0, "bitcoin: week-old response is not fresh data");
+  r = run(bc(7L * 86400, -1, "100000"), &d);  check(!r.first && r.second == 0, "bitcoin: future window is not a current day");
+  { std::string t = bc(0, -1, "100000"); t.resize(t.size() - 3);
+    r = run(t, &d); check(!r.first && r.second == 0, "bitcoin: incomplete response must not be accepted"); }
+  r = run(bc(0, -1, "\"100000oops\""), &d); check(!r.first && r.second == 0, "bitcoin: invalid close token must be rejected");
+  { std::string e = full26; size_t at = e.find("[1799910000,100000,100000,100000,100000,1]");
+    e.replace(at, std::string("[1799910000,100000,100000,100000,100000,1]").size(),
+              "[1799910000,100000,100000,100000,1e5,1]");
+    run(e, &d); check(d == 100000.0f, "bitcoin: JSON exponent 1e5 must not become 15"); }
+  run(full26, &d); check(d == 100000.0f, "bitcoin: 24H baseline near NOW-24h, not the 22.5h-old row 23 close");
+  // rates: TARGET BELOW 95,000 against each answer
+  auto rate = [](const char *body) {
+    float fresh[3];
+    pxParseRates(body, strlen(body), CODES, 3, fresh);
+    uint32_t target = 95000;
+    bool fired = pxTargetStep(&target, PX_BELOW, fresh[0]);
+    return std::make_pair(fresh[0], fired);
+  };
+  check(rate(R"({"data":{"currency":"BTC","rates":{"USD":"100000.00"}}})").first == 100000.0f, "bitcoin: control valid BTC/USD");
+  check(rate(R"({"data":{"currency":"BTC","rates":{"EUR":"95000"}}})").first == 0, "bitcoin: missing USD does not reuse cached USD");
+  check(rate(R"({"data":{"currency":"BTC","rates":{"USD":"NaN"}}})").first == 0, "bitcoin: NaN does not become fresh USD");
+  { auto x = rate(R"({"data":{"currency":"BTC","rates":{"USD":"94000oops"}}})");
+    check(x.first == 0 && !x.second, "bitcoin: malformed USD string must not ring TARGET"); }
+  { auto x = rate(R"({"data":{"currency":"USD","rates":{"USD":"1"}}})");
+    check(x.first == 0 && !x.second, "bitcoin: non-BTC base must not ring TARGET"); }
+  { auto x = rate(R"({"data":{"rates":{"USD":"94000"}}})");
+    check(x.first == 0 && !x.second, "bitcoin: missing base currency is not proven BTC/USD"); }
+}
+
+// The alerts through what the sketch runs: a real day rings, a real BTC
+// price rings TARGET, and a refused answer leaves the old state's clock alone.
+static void testAlerts() {
   { float fresh[3];
     const char *b = R"({"data":{"currency":"BTC","rates":{"USD":"94000.00"}}})";
     pxParseRates(b, strlen(b), CODES, 3, fresh);
     uint32_t target = 95000;
     check(pxTargetStep(&target, PX_BELOW, fresh[0]), "control: a real 94,000 rings TARGET BELOW 95,000"); }
-
-  // 24H: an old $80,000 baseline, then an answer with a bad close, then $100,000
-  const int64_t S0 = 1800000000LL, NOW = S0 + 1800;
-  const uint32_t WAKE = 1000;
-  struct Case { const char *what; std::string body; };
-  Rows zero; zero.odd = 24; zero.oddClose = "0";
-  Rows neg;  neg.odd = 24;  neg.oddClose = "-1";
-  Rows dup;  dup.dup = 10;
-  Rows week; week.s0 = NOW - 7L * 86400;
-  Rows ahead; ahead.s0 = NOW + 7L * 86400;
-  Rows quoted; quoted.odd = 24; quoted.oddClose = "\"100000oops\"";
-  Rows short24; short24.n = 24;
-  std::string cut = candles(short24); cut.resize(cut.size() - 3);
-  Case cases[] = {
-    { "zero close", candles(zero) }, { "negative close", candles(neg) },
-    { "repeated hour", candles(dup) }, { "week-old", candles(week) },
-    { "a week ahead", candles(ahead) }, { "cut off", cut },
-    { "quoted close", candles(quoted) }, { "24 rows only", candles(short24) },
-  };
-  for (const Case &k : cases) {
-    float dayAgo = 80000; bool full = true;          // accepted 999 min ago
-    uint32_t candleWake = 1;
-    PxCandles c;
-    if (pxAcceptCandles(k.body.c_str(), k.body.size(), NOW, &c, &dayAgo, &full))
-      candleWake = WAKE;                             // fetchAll's stamp, on success only
-    bool ok = px24DayOk(full, candleWake, WAKE);
+  { Rows b; b.odd = 25; b.oddClose = "95000";      // 24 h back it was 95,000
+    Got x = accept(candles(b), NOW);
     uint8_t s = PX24_SEEDED;
-    int rang = px24Step(&s, 50, 100000, dayAgo, ok);
-    char what[96]; snprintf(what, sizeof what, "false alert: no 24H on %s (dayAgo %.0f)", k.what, dayAgo);
-    check(rang == 0 && !ok, what);
-    check(dayAgo != 80000 || candleWake == 1, "false alert: the old baseline is never renewed");
-  }
-  { Rows b; b.n = 26; b.odd = 23; b.oddClose = "95000";   // Bitcoin's 26 rows
-    float dayAgo = 0; bool full = false; PxCandles c;
-    bool acc = pxAcceptCandles(candles(b).c_str(), candles(b).size(), NOW, &c, &dayAgo, &full);
+    int rang = px24Step(&s, 50, 100000, x.base, x.ok && px24DayOk(x.full, 1000, 1000));
+    check(x.ok && x.base == 95000.0f && rang == 1, "control: a real +5.26 % day rings 24H"); }
+  { Rows b; b.odd = 23; b.oddClose = "95000";      // 22.5 h back, not 24
+    Got x = accept(candles(b), NOW);
     uint8_t s = PX24_SEEDED;
-    int rang = px24Step(&s, 50, 100000, dayAgo, acc && px24DayOk(full, WAKE, WAKE));
-    check(acc && full && dayAgo == 100000.0f && rang == 0, "false alert: no +5.26% from the 22.5 h row"); }
-  { Rows b; b.odd = 24; b.oddClose = "95000";               // a real 5.26 % day
-    float dayAgo = 0; bool full = false; PxCandles c;
-    bool acc = pxAcceptCandles(candles(b).c_str(), candles(b).size(), NOW, &c, &dayAgo, &full);
-    uint8_t s = PX24_SEEDED;
-    int rang = px24Step(&s, 50, 100000, dayAgo, acc && px24DayOk(full, WAKE, WAKE));
-    check(acc && full && dayAgo == 95000.0f && rang == 1, "control: a real +5.26 % day rings 24H"); }
+    int rang = px24Step(&s, 50, 100000, x.base, x.ok && px24DayOk(x.full, 1000, 1000));
+    check(x.ok && x.base == 100000.0f && rang == 0, "no false +5.26 % from the 22.5 h row"); }
 }
 
 int main() {
   testRates();
-  testCandles();
-  testFalseAlerts();
+  testCandleShape();
+  testDayAgo();
+  testBitcoinCases();
+  testAlerts();
   printf("price_input_test: %d checks, %d failed\n", checks, fails);
   return fails;
 }

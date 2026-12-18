@@ -10,12 +10,17 @@
 //
 // Candles (api.exchange.coinbase.com/products/BTC-USD/candles?granularity=
 // 3600): an array of [start, low, high, open, close, volume] rows, newest
-// first. Coinbase's times are bucket STARTS and it leaves out empty hours.
-// The whole array is parsed: every row six JSON numbers, an integer start,
-// a close above zero, and nothing after the array. The day-ago price is the
-// close nearest 24 hours before now, within half an hour, reached through
-// rows one hour apart from a newest row that is current. The old rule (the
-// 24th row's close) was ~22.5 hours back, and kept an old baseline when
+// first. Coinbase's times are bucket STARTS and it can leave hours out, so a
+// row's close is taken as the price at start + 1 h (its reference time; an
+// hourly approximation, not a trade at that second). The whole array is
+// parsed: every row six JSON numbers, a start that is a positive integer
+// lower than the row before, a close above zero, and nothing after the
+// array. The day-ago price for a fresh price at UTC `now` (A's binding rule
+// for #44, Dec 18): a close whose reference time is exactly now - 24 h, or
+// the nearer of two closes one hour apart that bracket it (ties: the
+// earlier), never more than 60 min off. It is chosen again for every fresh
+// price, from the few closes kept near 24 h back (PxDayRefs). The old rule
+// (the 24th row's close) was ~22.5 hours back, and kept an old baseline when
 // that close was 0.
 #pragma once
 #include <stdint.h>
@@ -26,13 +31,21 @@
 
 #define PX_RATES_MAX_BYTES    16384    // the answer is ~6 KB
 #define PX_CANDLES_MAX_BYTES  65536    // 300 rows is ~18 KB
-#define PX_CANDLE_KEEP        30       // rows kept, newest first: the day-ago
-                                       // row is at most the 26th (index 25)
+#define PX_CANDLE_KEEP        30       // rows kept, newest first: with a
+                                       // current newest row the day-ago
+                                       // pair is rows 24-26
 #define PX_SPARK_ROWS         24       // what the chart draws, as before
 #define PX_DAY_S              86400L
-#define PX_DAY_TOL_S          1800L    // hourly closes: within half an hour
-#define PX_NEWEST_AGE_S       7200L    // the newest row starts at most 2 h ago
-#define PX_NEWEST_AHEAD_S     900L     // or 15 min ahead (a clock a little off)
+#define PX_HOUR_S             3600L
+#define PX_DAY_MAX_S          3600L    // the chosen close is never further
+                                       // from now - 24 h than this. With a
+                                       // bracket an hour wide it is at most
+                                       // 30 min: a guard, not the rule
+#define PX_REF_N              6        // closes kept near 24 h back: enough
+                                       // for any price in the PX24_FRESH_MIN
+                                       // after the fetch (4 hourly)
+#define PX_UTC_MIN            1700000000LL   // Nov 2023: an RTC that has
+#define PX_UTC_MAX            4000000000LL   // never been set is no clock
 
 // One JSON number and nothing else: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?
 // The grammar is checked first, so strtod() never sees what JSON would not
@@ -137,13 +150,15 @@ struct PxCandles {
 };
 
 // The candle answer, whole: '[' rows ']' and nothing after but whitespace.
-// Each row is exactly six JSON numbers; the start is a non-negative integer
-// and the close is a usable price. False on anything else, truncation
-// included: then nothing in *c is to be used.
+// Each row is exactly six JSON numbers; the start is a positive integer,
+// lower than the row before it (newest first, no hour twice), and the close
+// is a usable price. False on anything else, truncation included: then
+// nothing in *c is to be used.
 static inline bool pxParseCandles(const char *b, size_t n, PxCandles *c) {
   c->rows = 0; c->total = 0;
   if (!b || n == 0 || n > PX_CANDLES_MAX_BYTES) return false;
   size_t i = 0;
+  int64_t last = 0;
   auto ws = [&]() { while (i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n')) i++; };
   ws();
   if (i >= n || b[i] != '[') return false;
@@ -166,7 +181,9 @@ static inline bool pxParseCandles(const char *b, size_t n, PxCandles *c) {
       if (k < 5) { if (b[i] != ',') return false; i++; }
       else       { if (b[i] != ']') return false; i++; }
     }
-    if (!fInt[0] || f[0] < 0 || f[0] > 4e12) return false;        // a start time
+    if (!fInt[0] || f[0] <= 0 || f[0] > 4e9) return false;        // a start time
+    if (c->total > 0 && !((int64_t)f[0] < last)) return false;    // newest first,
+    last = (int64_t)f[0];                                          // no repeats
     if (!pxUsable(f[4])) return false;                            // a close
     if (c->rows < PX_CANDLE_KEEP) {
       c->start[c->rows] = (int64_t)f[0];
@@ -183,39 +200,66 @@ static inline bool pxParseCandles(const char *b, size_t n, PxCandles *c) {
   return pxOnlySpace(b, i, n);
 }
 
-// The close nearest 24 hours before now, or 0 when the answer cannot give
-// one: the newest row is not current (it starts more than 2 h before now or
-// more than 15 min after), the rows stop being one hour apart before the
-// day-ago one, or no row's close (start + 1 h) is within half an hour of
-// now - 24 h. Two equally near: the later one.
-static inline float pxDayAgoClose(const PxCandles *c, int64_t nowUtc) {
-  if (c->rows < 1 || nowUtc <= 0) return 0;
-  int64_t s0 = c->start[0];
-  if (s0 < nowUtc - PX_NEWEST_AGE_S || s0 > nowUtc + PX_NEWEST_AHEAD_S) return 0;
-  int64_t target = nowUtc - PX_DAY_S;
-  int best = -1;
-  int64_t bestD = 0;
-  for (int k = 0; k < c->rows; k++) {
-    if (c->start[k] != s0 - 3600LL * k) break;                     // a gap or a repeat
-    int64_t d = c->start[k] + 3600 - target;                       // its close's time
-    if (d < -PX_DAY_TOL_S) break;                                  // past the window
-    if (d <= PX_DAY_TOL_S) {
-      int64_t ad = d < 0 ? -d : d;
-      if (best < 0 || ad < bestD) { best = k; bestD = ad; }        // ties: the later
+// A UTC time a 24H check can stand on: an RTC that has been set.
+static inline bool pxUsableUtc(int64_t t) { return t >= PX_UTC_MIN && t < PX_UTC_MAX; }
+
+// The closes kept for 24H: those whose reference time (start + 1 h) any
+// price in the next PX24_FRESH_MIN minutes could need, newest first. Kept in
+// RTC memory by the sketch, so the day-ago price is chosen again at every
+// fresh price rather than once at the fetch.
+struct PxDayRefs {
+  uint8_t  n;
+  uint32_t ref[PX_REF_N];          // bucket start + 1 h, unix seconds
+  float    close[PX_REF_N];
+};
+
+static inline void pxDayRefsFrom(const PxCandles *c, int64_t fetchUtc, PxDayRefs *r) {
+  r->n = 0;
+  if (!pxUsableUtc(fetchUtc)) return;
+  int64_t lo = fetchUtc - PX_DAY_S - PX_HOUR_S;
+  int64_t hi = fetchUtc - PX_DAY_S + (int64_t)PX24_FRESH_MIN * 60 + PX_HOUR_S;
+  for (int k = 0; k < c->rows && r->n < PX_REF_N; k++) {
+    int64_t ref = c->start[k] + PX_HOUR_S;
+    if (ref < lo || ref > hi) continue;
+    r->ref[r->n] = (uint32_t)ref;
+    r->close[r->n] = c->close[k];
+    r->n++;
+  }
+}
+
+// The day-ago price for a fresh price at UTC now, or 0: a close whose
+// reference time is exactly now - 24 h, or the nearer of two closes exactly
+// an hour apart that bracket it (ties: the earlier). Not more than
+// PX_DAY_MAX_S off. A missing hour fails: closes at 04:00 and 06:00 do not
+// make 04:30. So does a clock that has never been set.
+static inline float pxSelectDayAgo(const PxDayRefs *r, int64_t nowUtc) {
+  if (!pxUsableUtc(nowUtc)) return 0;
+  int64_t t = nowUtc - PX_DAY_S;
+  for (int i = 0; i < r->n; i++)
+    if ((int64_t)r->ref[i] == t && pxUsable(r->close[i])) return r->close[i];
+  for (int i = 0; i < r->n; i++) {             // i: the earlier, j: an hour on
+    for (int j = 0; j < r->n; j++) {
+      int64_t a = r->ref[i], b = r->ref[j];
+      if (b - a != PX_HOUR_S || !(a < t && t < b)) continue;
+      int64_t da = t - a, db = b - t;
+      int pick = (da <= db) ? i : j;
+      if ((da <= db ? da : db) > PX_DAY_MAX_S || !pxUsable(r->close[pick])) return 0;
+      return r->close[pick];
     }
   }
-  return best < 0 ? 0 : c->close[best];
+  return 0;
 }
 
 // What fetchCandles keeps from one answer. False: refused, and nothing
 // changes (the caller does not stamp candleWake either). True: *c holds the
-// rows for the chart, and *dayAgo / *full are the day-ago price this answer
-// gives: 0 / false when it cannot give one, so an older baseline never
-// outlives the answer that replaced it.
-static inline bool pxAcceptCandles(const char *b, size_t n, int64_t nowUtc,
-                                   PxCandles *c, float *dayAgo, bool *full) {
+// rows for the chart, *refs the closes near 24 h back, and *dayAgo / *full
+// the day-ago price at nowUtc: 0 / false when there is none, so an older
+// baseline never outlives the answer that replaced it.
+static inline bool pxAcceptCandles(const char *b, size_t n, int64_t nowUtc, PxCandles *c,
+                                   PxDayRefs *refs, float *dayAgo, bool *full) {
   if (!pxParseCandles(b, n, c) || c->rows < 2) return false;
-  float base = pxDayAgoClose(c, nowUtc);
+  pxDayRefsFrom(c, nowUtc, refs);
+  float base = pxSelectDayAgo(refs, nowUtc);
   *dayAgo = base;
   *full = base > 0;
   return true;

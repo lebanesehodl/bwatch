@@ -120,8 +120,8 @@ static const bool DAY = true;
 
 static void test24h() {
   // the candles' age (what the answer holds: price_input_test)
-  check(px24DayOk(true, 1000, 1000) && px24DayOk(true, 1000, 1045), "24h fresh: up to 45 min");
-  check(!px24DayOk(true, 1000, 1046), "24h fresh: 46 min is stale");
+  check(px24DayOk(true, 1000, 1000) && px24DayOk(true, 1000, 1090), "24h fresh: up to 90 min");
+  check(!px24DayOk(true, 1000, 1091), "24h fresh: 91 min is stale");
   check(!px24DayOk(false, 1000, 1000), "24h fresh: not a whole day");
   check(!px24DayOk(true, 0, 5), "24h fresh: never fetched");
   check(!px24DayOk(true, 1000, 999), "24h fresh: a wake clock that went back");
