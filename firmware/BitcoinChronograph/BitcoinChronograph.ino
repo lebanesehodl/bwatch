@@ -1411,21 +1411,20 @@ public:
     // The day-ago price, for PRC's 24H and the 24H alert alike: a close at
     // now - 24 h, or the nearer of the two an hour apart around it
     // (pxSelectDayAgo; a row closes an hour after its start). The 24th
-    // row's close (the old baseline) was ~22.5 h back. The closes near 24 h
-    // back are kept, and every later price chooses again for its own time
-    // (priceObserved). Until then PRC's 24H is this answer's own pair: its
-    // newest close on the close chosen for this fetch's time (px24Pair). An
-    // answer that cannot give one clears it: no older baseline lives on,
-    // PRC says --, and 24H waits.
+    // row's close (the old baseline) was ~22.5 h back. Only the closes near
+    // 24 h back are kept here; the chart and these are all a candle answer
+    // changes. PRC's 24H stays the last fresh price's pair (dayAgoUsd,
+    // dayAgoFull, btcChange24h) until priceObserved(fresh USD) chooses from
+    // these for its own time and publishes the next one. Publishing here, from
+    // the newest close, once moved PRC's percent while the price shown stayed
+    // put when the rates failed after it (Bitcoin's candle-only review of
+    // d9ca036). An answer with no close near 24 h back leaves none to choose:
+    // the next price publishes 0, PRC says --, and 24H waits.
     dayRefs = refs;
-    Px24Pair pair = px24Pair(&refs, c.close[0], now, true);
-    dayAgoUsd    = pair.day;
-    dayAgoFull   = pair.ok;
-    btcChange24h = pair.pct;
-    Serial.printf("[chart] %d candles (%d kept), day ago %s %.2f, 24h %.2f%%\n",
-                  c.total, c.rows, base > 0 ? "" : "NONE", base, btcChange24h);
-    return true;   // the %% is USD-derived and reused for every
-  }                // currency: fiat drift is ~0.3pp, invisible at 1dp
+    Serial.printf("[chart] %d candles (%d kept), day ago at this fetch %s %.2f%s\n",
+                  c.total, c.rows, base > 0 ? "" : "NONE", base, full ? "" : " (none)");
+    return true;
+  }
 
   // ---------------- data ----------------
   // the fetch tiers' clock: wakeMin, but never 0, which means "never"

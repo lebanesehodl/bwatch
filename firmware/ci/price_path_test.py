@@ -7,12 +7,15 @@ with stand-ins for the radio, the RTC and the motor. The periodic fetch
 (fetchAll: candles, other network work, then priceObserved) and the dock's
 poll (readRates, then priceObserved) are both run in their real order.
 Then, from the source itself: PRC's 24H pair (dayAgoUsd, dayAgoFull,
-btcChange24h) is written only by priceObserved, fetchCandles and the
-reset, and fetchAll and the dock each make one observation.
+btcChange24h) is written only by priceObserved and the reset (a candle
+answer changes the chart and the closes kept, nothing PRC shows), and
+fetchAll and the dock each make one observation.
 
-This keeps Bitcoin's reproductions on #44 (selection_review.py at 491a0f7,
-and the fetchAll-order check at e16b299: PRC kept +5.2632 % beside the
-$100,000 close priceObserved had just chosen) as part of the build.
+This keeps Bitcoin's reproductions on #44 as part of the build:
+selection_review.py at 491a0f7; the fetchAll-order check at e16b299 (PRC
+kept +5.2632 % beside the $100,000 close priceObserved had just chosen);
+and the candle-only check at d9ca036 (a new candle answer, then failed
+rates: PRC went to +10 % while the price shown stayed $100,000).
 
 usage: price_path_test.py <sketch.ino> <ArduinoJson/src> <sketch dir> <work dir>
 """
@@ -52,8 +55,8 @@ for i, l in enumerate(lines):
         while j >= 0 and not fn.match(lines[j]):
             j -= 1
         writers.add(fn.match(lines[j]).group(1) if j >= 0 else "?")
-static(writers == {"priceObserved", "fetchCandles", "sanitizeState"},
-       "source: only priceObserved, fetchCandles and sanitizeState write PRC's 24H pair (%s)"
+static(writers == {"priceObserved", "sanitizeState"},
+       "source: only priceObserved (and the reset) writes PRC's 24H pair (%s)"
        % ", ".join(sorted(writers)))
 static(not re.search(r"\b(refresh24h|refreshDayAgo|dayAgoAt)\s*\(", code),
        "source: no second 24H refresh at another moment")
@@ -81,6 +84,7 @@ cpp = r'''
 #include <cstdint>
 #include <cmath>
 #include <string>
+#include <cstring>
 #include "price_input.h"
 #include "event_queue.h"
 using String = std::string;
@@ -152,8 +156,12 @@ static void fresh() {                      // a new wake's state
 int main() {
   // ---- the periodic fetch: candles, other network work, then one price ----
   fresh();
-  check(candleWake == 1000 && pair(95000, 100000.0f / 95000 * 100 - 100),
-        "periodic: the candle answer's own pair at :29 (95,000, +5.2632 %)");
+  check(candleWake == 1000 && dayRefs.n > 0 && pair(0, 0),
+        "periodic: candles alone keep the closes and publish nothing");
+  priceObserved(100000);                            // a fresh price at :29
+  check(pair(95000, 100000.0f / 95000 * 100 - 100),
+        "periodic: a :29 price publishes 95,000 and +5.2632 %");
+  fired = 0; px24State = PX24_SEEDED;
   mockUtc = S0 + 1860; wakeMin = 1002;              // the other work crosses :30
   priceObserved(100000);
   std::printf("periodic :31: base=%.0f PRC=%.4f event=%u\n", dayAgoUsd, btcChange24h, fired);
@@ -191,6 +199,42 @@ int main() {
   if (took) priceObserved(usdNow);
   check(!took && usdNow == 0 && pxTgtUsd == 95000, "dock: an unquoted-key answer is no price either");
   pxTgtUsd = was;
+
+  // ---- candles, then failed rates: the shown price keeps its own pair ----
+  {
+    auto flat = [](int newest) {                    // Bitcoin's candle_only_review
+      String b = "[";
+      for (int k = 0; k < 30; ++k) {
+        if (k) b += ",";
+        b += "[" + std::to_string((long long)S0 - 3600LL * k) + ",90000,110000,100000," +
+             std::to_string(k == 0 ? newest : 100000) + ",1]";
+      }
+      return b + "]";
+    };
+    fresh();
+    WiFiClientSecure c;
+    mockUtc = S0 + 1860; wakeMin = 1000; candleWake = 0;
+    response = flat(100000);
+    if (fetchCandles(c)) candleWake = wakeMin;
+    response = rates("100000"); usdNow = -1;
+    if (readRates(h, &usdNow)) priceObserved(usdNow);
+    check(fxRate[0] == 100000 && pair(100000, 0), "candles+rates: 100,000 shown with 0 %");
+    PxDayRefs was1 = dayRefs;
+    mockUtc = S0 + 3660; wakeMin = 1030;            // the next fetch
+    response = flat(110000);
+    bool tookC = fetchCandles(c);
+    if (tookC) candleWake = wakeMin;
+    response = "{\"error\":\"rates unavailable\"}"; usdNow = -1;
+    bool tookR = readRates(h, &usdNow);
+    priceObserved(usdNow);                          // fetchAll calls it anyway
+    std::printf("candle-only: shown=%.0f fresh=%.0f base=%.0f PRC=%.4f\n", fxRate[0], usdNow, dayAgoUsd, btcChange24h);
+    check(tookC && !tookR && usdNow == 0 && fxRate[0] == 100000 && pair(100000, 0),
+          "candles, then failed rates: PRC keeps the shown price's 0 %, not +10 %");
+    check(memcmp(&was1, &dayRefs, sizeof dayRefs) != 0, "candles, then failed rates: the new closes are kept");
+    response = rates("110000"); usdNow = -1;
+    if (readRates(h, &usdNow)) priceObserved(usdNow);
+    check(pair(100000, 10), "the next fresh price, 110,000, publishes +10 % from the new closes");
+  }
 
   // ---- no day-ago close: PRC says --, 24H waits, TARGET and STEP still work ----
   fresh();
