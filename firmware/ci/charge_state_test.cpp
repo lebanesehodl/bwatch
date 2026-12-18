@@ -87,6 +87,97 @@ int main() {
   check(!strcmp(chargeAboutLine(chargeVerdict(true, false, seen, true), seen), "USB  FULL UNKNOWN"),
         "walk: replugged with the IC silent: FULL UNKNOWN again, not FULL");
 
+  // ---- the charging card: Voice's copy, word for word, per state ----
+  {
+    ChargeCard c;
+    char buf[160];
+    // all lines of a card in one string, "|" between them, for exact checks
+    auto all = [&](const ChargeCard &k) {
+      buf[0] = 0;
+      for (int i = 0; i < k.nBig; i++) { strcat(buf, k.big[i]); strcat(buf, "|"); }
+      strcat(buf, "/");
+      for (int i = 0; i < k.nSmall; i++) { strcat(buf, k.small[i]); strcat(buf, "|"); }
+      if (k.wifi) strcat(buf, "W");
+      return (const char *)buf;
+    };
+    chargeCard(c, CS_UNKNOWN, false, false, 62, false, 62, 65, false);
+    check(c.kind == CC_UNKNOWN && !strcmp(all(c),
+          "USB POWER|FULL UNKNOWN|On USB 1h 05m|On battery: 62%|/Charge chip gives no signal|W"),
+          "card, UNKNOWN: USB POWER / FULL UNKNOWN / On USB 1h 05m / On battery: 62%, the chip line, Wi-Fi");
+    chargeCard(c, CS_UNKNOWN, false, false, -1, false, -1, 42, false);
+    check(!strcmp(all(c), "USB POWER|FULL UNKNOWN|On USB 42 min|On battery: --%|/Charge chip gives no signal|W"),
+          "card, UNKNOWN with no reading: On USB 42 min / On battery: --%");
+    chargeCard(c, CS_UNKNOWN, true, false, 62, false, 62, 2, false);
+    check(c.kind == CC_CHECKING && !strcmp(all(c), "CHARGER STOPPED|On USB 2 min|On battery: 62%|/Confirming charge|W"),
+          "card, LOW then HIGH unsettled: CHARGER STOPPED / On USB 2 min / On battery / Confirming charge");
+    chargeCard(c, CS_CHARGING, true, false, 58, true, 40, 42, false);
+    check(c.kind == CC_CHARGING && !strcmp(all(c),
+          "CHARGING|~58%|On USB 42 min|/Estimate, capped at 95%|Read on battery once unplugged|W"),
+          "card, CHARGING: CHARGING / ~58% / On USB 42 min / the estimate lines, Wi-Fi");
+    chargeCard(c, CS_CHARGING, true, false, 95, true, 40, 200, false);
+    check(!strcmp(c.big[1], "~95%"), "card, CHARGING at the cap: ~95%, never 95% or 100%");
+    chargeCard(c, CS_CHARGING, true, false, 100, true, 40, 200, false);
+    check(!strcmp(c.big[1], "~95%"), "card, CHARGING: the cap holds even if handed more");
+    chargeCard(c, CS_CHARGING, true, false, -1, false, -1, 5, false);
+    check(!strcmp(all(c), "CHARGING|--%|On USB 5 min|/Start level unknown|W"),
+          "card, CHARGING with the start unknown: --% / Start level unknown");
+    chargeCard(c, CS_CHARGING, true, true, 100, false, 40, 130, false);
+    check(c.kind == CC_TOPUP && !strcmp(all(c), "FULL|100%|On USB 2h 10m|/Topping up|W"),
+          "card, a top-up after FULL: FULL / 100% / Topping up");
+    chargeCard(c, CS_FULL, true, true, 100, false, 40, 130, false);
+    check(c.kind == CC_FULL && !strcmp(all(c), "FULL|100%|On USB 2h 10m|/Charger reports finished|Opening DOCK...|"),
+          "card, FULL: FULL / 100% / On USB 2h 10m / Charger reports finished / Opening DOCK..., no Wi-Fi line");
+    chargeCard(c, CS_UNKNOWN, false, false, 62, false, 62, -1, true);
+    check(!strcmp(c.big[2], "On USB") && c.nSmall == 2 && !strcmp(c.small[1], "TOO COLD TO CHARGE"),
+          "card: no plug-in time, just On USB; cold adds the face's TOO COLD TO CHARGE");
+    char u[CARD_BIG_MAX + 1];
+    chargeCardUsbLine(u, 0);  bool d0 = !strcmp(u, "On USB 0 min");
+    chargeCardUsbLine(u, 59); bool d59 = !strcmp(u, "On USB 59 min");
+    chargeCardUsbLine(u, 60); bool d60 = !strcmp(u, "On USB 1h 00m");
+    chargeCardUsbLine(u, 999L * 60 + 300); bool dcap = !strcmp(u, "On USB 999h 00m");
+    check(d0 && d59 && d60 && dcap, "card: On USB 0 min, 59 min, 1h 00m, and the hours capped at 999");
+
+    // every state and input: the rules that hold whatever the numbers
+    bool fit = true, tildeOnlyCharging = true, fullOnlyFull = true, noRail = true,
+         battLine = true, wifiRule = true, noIdle = true;
+    for (int cs = 1; cs <= 3; cs++)
+      for (int sn = 0; sn < 2; sn++)
+        for (int ln = 0; ln < 2; ln++)
+          for (int pct = -1; pct <= 100; pct += 7)
+            for (int est = 0; est < 2; est++)
+              for (long mins = -1; mins < 70000; mins = mins < 0 ? 0 : mins * 3 + 7)
+                for (int cold = 0; cold < 2; cold++) {
+                  if (cs == CS_FULL && !sn) continue;          // FULL implies LOW seen
+                  if (ln && !sn) continue;                     // learned implies seen
+                  chargeCard(c, cs, sn, ln, pct, est, pct, mins, cold);
+                  for (int i = 0; i < c.nBig; i++) {
+                    if (strlen(c.big[i]) > CARD_BIG_MAX) fit = false;
+                    if (strchr(c.big[i], '~') && c.kind != CC_CHARGING) tildeOnlyCharging = false;
+                    if (strstr(c.big[i], "100%") && c.kind != CC_FULL && c.kind != CC_TOPUP) fullOnlyFull = false;
+                    if (strstr(c.big[i], "IDLE")) noIdle = false;
+                  }
+                  for (int i = 0; i < c.nSmall; i++) if (strlen(c.small[i]) > CARD_SMALL_MAX) fit = false;
+                  bool hasBatt = false;
+                  for (int i = 0; i < c.nBig; i++) if (!strncmp(c.big[i], "On battery: ", 12)) hasBatt = true;
+                  if (hasBatt != (c.kind == CC_UNKNOWN || c.kind == CC_CHECKING)) battLine = false;
+                  if (c.wifi != (c.kind != CC_FULL)) wifiRule = false;
+                  // UNKNOWN never shows the figure it is handed as anything but
+                  // the reading on battery: no ~, and nothing beyond that line
+                  if ((c.kind == CC_UNKNOWN || c.kind == CC_CHECKING) && c.nBig > 4) noRail = false;
+                }
+    check(fit, "card: every big line fits 18 characters, every small line 33");
+    check(tildeOnlyCharging, "card: a ~ only while the IC says charging");
+    check(fullOnlyFull, "card: 100% only at FULL (or its top-up)");
+    check(battLine, "card: the On battery line on UNKNOWN and CHECKING, and only there");
+    check(wifiRule, "card: the Wi-Fi line everywhere but FULL (the dock runs realtime there)");
+    check(noRail && noIdle, "card: nothing past the reading on battery for UNKNOWN; no IDLE anywhere");
+    check(!strcmp(CARD_DOCK, "[OPEN DOCK]") && !strcmp(CARD_WIFI, "Live Wi-Fi may slow charging") &&
+          strlen(CARD_WIFI) <= CARD_SMALL_MAX, "card: [OPEN DOCK] and the Wi-Fi line, word for word");
+    check(chargeCardKind(CS_UNKNOWN, false, false) == CC_UNKNOWN && chargeCardKind(CS_UNKNOWN, true, false) == CC_CHECKING &&
+          chargeCardKind(CS_CHARGING, true, false) == CC_CHARGING && chargeCardKind(CS_CHARGING, true, true) == CC_TOPUP &&
+          chargeCardKind(CS_FULL, true, true) == CC_FULL, "card: the kind follows the IC and the plug-in's history");
+  }
+
   printf("charge_state_test: %d checks, %d failed\n", checks, fails);
   return fails;
 }
