@@ -12362,18 +12362,19 @@ public:
     pinMode(UP_BTN_PIN, INPUT);   pinMode(DOWN_BTN_PIN, INPUT);
     // DOWN on the charging card ([OPEN DOCK]) asks the same way. A held
     // button is "held while plugging in" only at the first dock check after
-    // the cable was first seen (plugInNow, consumed here), and only on a run
-    // the cable or the clock woke, not one a press began (pressRun: there
-    // the press is that button's own, and UP and BACK do nothing on the
-    // card). Bitcoin's reviews of #49: UP or BACK held on the card opened the
-    // dock at 1734fcb (any held button), and again at 08f3300 later in the
-    // same run, after the plug-in's own check had declined it.
+    // the cable was first seen (plugInNow, consumed here, taken or not).
+    // Either order counts: the cable first and a button held through the
+    // draw it wakes, or a button pressed and held as the cable goes in while
+    // the watch is awake, whose draw is the first to see the cable. A press
+    // on a card already up never counts (Bitcoin's reviews of #49: any held
+    // button opened the dock at 1734fcb, and a later press in the same run
+    // did at 08f3300, after the plug-in's own check had declined).
     chargeState();                   // first: a plug-in seen only now counts
     bool held = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
                  digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
                  digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
                  digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
-    bool force = dockAsked || (held && plugInNow && !pressRun);
+    bool force = dockAsked || (held && plugInNow);
     dockAsked = false;
     plugInNow = false;               // the plug-in's one chance, taken or not
     // Ask the charge IC, not the ADC.

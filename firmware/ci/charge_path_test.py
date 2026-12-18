@@ -879,13 +879,23 @@ static void cardPath(float bfv) {
              which ? "BACK (any button)" : "UP");
     check(declined && !w.inDocked && w.radioStarts == 0, what);
   }
-  // a run a press began: the cable first seen in that press's draw, UP held
+  // the other order: the watch awake from a press, a button pressed and
+  // held as the cable goes in, its draw the first to see the cable: that is
+  // held while plugging in, and docks (once)
   reset(bfv); cellV = 3.80f; wake();
   { W next; w = next; }
   w.pressRun = true; usbIn = true; heldButton = true; dispMode = 5;
   w.upPressed(); w.drawExit = 1; w.drawFaceBody();
-  snprintf(what, sizeof what, "card (battFullV %.2f): in a run a press began, a held button is that press: no dock", bfv);
-  check(!w.inDocked && w.radioStarts == 0, what);
+  bool otherOrder = w.inDocked && !w.plugInNow;
+  // and in that same press run, once the cable has been seen and its check
+  // declined (nothing held), a later held press does not
+  reset(bfv); cellV = 3.80f; wake();
+  { W next; w = next; }
+  w.pressRun = true; usbIn = true; dispMode = 5;
+  w.drawExit = 1; w.drawFaceBody();                 // the press's draw sees the cable, nothing held
+  heldButton = true; w.upPressed(); w.drawFaceBody(); // the next press, held
+  snprintf(what, sizeof what, "card (battFullV %.2f): a button held as the cable goes in (awake) docks; a later held press in that run does not", bfv);
+  check(otherOrder && !w.inDocked && w.radioStarts == 0, what);
   // and the positive controls through the draw: held in the run the cable
   // woke docks; DOWN in a press's run docks
   reset(bfv); cellV = 3.80f; wake();
@@ -966,7 +976,7 @@ fails = subprocess.run([str(exe)]).returncode
 # held while plugging in. Checked in the sketch's own dockedLoop().
 dock = extract("  void dockedLoop() {")
 checks = []
-force = dock.find("bool force = dockAsked || (held && plugInNow && !pressRun);")
+force = dock.find("bool force = dockAsked || (held && plugInNow);")
 if force >= 0 and "    plugInNow = false;               // the plug-in's one chance, taken or not" not in dock:
     force = -1                          # the plug-in's chance must be spent at the check
 if force < 0:                           # before the card: a held button only
