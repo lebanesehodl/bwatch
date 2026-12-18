@@ -8184,9 +8184,12 @@ public:
     // bump's sanitizeState(), then updateTempMode() on every good read).
     // If HOT ever comes back, move it into the final else, as COLD is.
     else if (tempMode == TEMP_HOT)  strcpy(tag, "HOT");   // the panel is told 25 C
-    else if (chargeState() != 0) strcpy(tag, "CHG");   // asleep on purpose, so
-                                                       // the cell gets the
-                                                       // charger's current
+    else if (chargeState() != 0)                       // asleep on purpose, so
+      strcpy(tag, chargeTag(chargeState()));           // the cell gets the
+                                                       // charger's current.
+                                                       // CHG only while the IC
+                                                       // says charging; USB
+                                                       // otherwise (charge_state.h)
     else if (!haveData) strcpy(tag, "DEMO");
     else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));
     else {
@@ -11887,18 +11890,21 @@ public:
     // the voltage is diagnostic, not decoration: a stuck percentage means
     // either the cell is not charging or the ADC is misreading it, and only
     // the raw figure separates those two
-    // On the cable the figure is the charger's, not the cell's: say so.
     // On the cable the voltage is the charger's rail (about 3.92 V whatever
-    // the cell holds), so it says nothing. Show the charge chip's own status
-    // pin instead, raw: CHARGING (pin low) or IDLE (finished, or not charging
-    // at all: a weak port or cable). Reopen About to read it again.
+    // the cell holds), so it says nothing. Say what the charge chip says
+    // instead (charge_state.h): CHARGING, FULL (it finished a charge it was
+    // seen doing), CHECKING (it stopped before the cable settled), or FULL
+    // UNKNOWN (it has said nothing on this plug-in). "IDLE" meant all of
+    // finished, not started, a weak port and a dead line at once, so it is
+    // gone. Reopen About to read it again.
     char tc[6] = "";                   // the case temperature, on the same line
     if (caseTempC != 99) snprintf(tc, 6, " %dC", caseTempC);
     if (cs == 0) display.printf("Pwr  bat %.2fV%s", batteryVolts(), tc);   // <=18
     else {
-      pinMode(CHG_STAT_PIN, INPUT_PULLUP); delayMicroseconds(60);
-      display.print(digitalRead(CHG_STAT_PIN) == LOW ? "USB  CHARGING" : "USB  IDLE");
-      display.print(tc);
+      const char *u = chargeAboutLine(cs, chgSeenOn);
+      display.print(u);
+      // the temperature only where it still fits: FULL UNKNOWN fills the line
+      if (strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX) display.print(tc);
     }
 
     y += 18; display.setCursor(0, y);

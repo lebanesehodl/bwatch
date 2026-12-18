@@ -3,6 +3,7 @@
 // Every pin history a plug-in can have, and what each step may claim.
 // Exit status: the number of failed checks.
 #include <stdio.h>
+#include <string.h>
 #include "charge_state.h"
 
 static int fails = 0, checks = 0;
@@ -54,6 +55,37 @@ int main() {
   seen = false;
   for (int m = 0; m < 10; m++) chargeVerdict(true, false, seen, m >= 3);
   check(!seen, "HIGH readings never raise the charge-seen flag");
+
+  // what the watch says (Voice's copy): the corner tag and About's line
+  check(!strcmp(chargeTag(CS_CHARGING), "CHG"), "tag: CHG while charging");
+  check(!strcmp(chargeTag(CS_UNKNOWN), "USB") && !strcmp(chargeTag(CS_FULL), "USB"),
+        "tag: USB for unknown, a stop being confirmed, and full");
+  check(!strcmp(chargeAboutLine(CS_CHARGING, true), "USB  CHARGING"), "About: USB  CHARGING");
+  check(!strcmp(chargeAboutLine(CS_FULL, true), "USB  FULL"), "About: USB  FULL");
+  check(!strcmp(chargeAboutLine(CS_UNKNOWN, false), "USB  FULL UNKNOWN"), "About: never LOW, USB  FULL UNKNOWN");
+  check(!strcmp(chargeAboutLine(CS_UNKNOWN, true), "USB  CHECKING"), "About: LOW then HIGH, unsettled, USB  CHECKING");
+  bool fits = true, noIdle = true;
+  for (int cs = 0; cs <= 3; cs++)
+    for (int seen = 0; seen <= 1; seen++) {
+      const char *u = chargeAboutLine(cs, seen != 0);
+      if (strlen(u) > CHARGE_ABOUT_MAX) fits = false;
+      if (strstr(u, "IDLE")) noIdle = false;
+    }
+  check(fits, "About: every line fits 18 characters");
+  check(noIdle, "About: IDLE is gone");
+  // the states as a plug-in runs through them, with the line each one gives
+  seen = false;
+  check(!strcmp(chargeAboutLine(chargeVerdict(true, false, seen, false), seen), "USB  FULL UNKNOWN"),
+        "walk: plugged in, IC not started: FULL UNKNOWN");
+  check(!strcmp(chargeAboutLine(chargeVerdict(true, true, seen, false), seen), "USB  CHARGING"),
+        "walk: the IC starts: CHARGING");
+  check(!strcmp(chargeAboutLine(chargeVerdict(true, false, seen, false), seen), "USB  CHECKING"),
+        "walk: it stops inside the settle: CHECKING");
+  check(!strcmp(chargeAboutLine(chargeVerdict(true, false, seen, true), seen), "USB  FULL"),
+        "walk: settled and still stopped: FULL");
+  chargeVerdict(false, false, seen, false);
+  check(!strcmp(chargeAboutLine(chargeVerdict(true, false, seen, true), seen), "USB  FULL UNKNOWN"),
+        "walk: replugged with the IC silent: FULL UNKNOWN again, not FULL");
 
   printf("charge_state_test: %d checks, %d failed\n", checks, fails);
   return fails;

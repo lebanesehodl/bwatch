@@ -40,3 +40,28 @@ static inline int chargeVerdict(bool usb, bool statLow, bool &chgSeenOn,
   if (!chgSeenOn) return CS_UNKNOWN;          // never seen charging: no claim
   return settled ? CS_FULL : CS_UNKNOWN;
 }
+
+// What the watch says about it (Voice's copy, Lead-approved Dec 18). Nothing
+// here claims charging unless the IC does, and nothing claims full unless the
+// IC finished a charge it was seen doing.
+//
+// The corner tag on the cable: CHG only while the IC says it is charging;
+// USB otherwise (no signal, a stop not yet confirmed, or finished). Not for
+// the cell: the caller shows its own tag there.
+static inline const char *chargeTag(int cs) {
+  return cs == CS_CHARGING ? "CHG" : "USB";
+}
+
+// About's status line on the cable (9 pt bold mono, at most 18 characters,
+// the case temperature after it when it fits). UNKNOWN has two causes: the
+// pin was never LOW on this plug-in (no signal at all), or it was LOW and has
+// gone HIGH before the cable settled (a stop being confirmed).
+static inline const char *chargeAboutLine(int cs, bool chgSeenOn) {
+  switch (cs) {
+    case CS_CHARGING: return "USB  CHARGING";
+    case CS_FULL:     return "USB  FULL";
+    case CS_UNKNOWN:  return chgSeenOn ? "USB  CHECKING" : "USB  FULL UNKNOWN";
+    default:          return "";
+  }
+}
+#define CHARGE_ABOUT_MAX 18    // characters on that line

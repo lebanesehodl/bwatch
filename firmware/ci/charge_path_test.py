@@ -129,8 +129,18 @@ static void reset(float bfv) {
   w = W();
 }
 // one wake: what the face would draw (the glyph and the number both read here)
-struct Seen { int cs; int pct; bool est; };
-static Seen wake() { Seen s; s.pct = w.batteryPctShown(); s.est = w.battEstimated; s.cs = w.chargeState(); return s; }
+struct Seen { int cs; int pct; bool est; const char *about; const char *tag; };
+#ifdef CHARGE_ABOUT_MAX
+static const char *aboutLine(int cs) { return cs == 0 ? "Pwr  bat" : chargeAboutLine(cs, chgSeenOn); }
+static const char *tagOf(int cs) { return cs == 0 ? "" : chargeTag(cs); }
+#else                                   // before the fix: the raw pin, and CHG on any cable
+static const char *aboutLine(int cs) { return cs == 0 ? "Pwr  bat" : (statLow ? "USB  CHARGING" : "USB  IDLE"); }
+static const char *tagOf(int cs) { return cs == 0 ? "" : "CHG"; }
+#endif
+static Seen wake() {
+  Seen s; s.pct = w.batteryPctShown(); s.est = w.battEstimated; s.cs = w.chargeState();
+  s.about = aboutLine(s.cs); s.tag = tagOf(s.cs); return s;
+}
 static void minutes(int m) { for (int i = 0; i < m; i++) { nowMs += 60000; nowS += 60; wakeMin++; } }
 static const char *nm(int cs) { return cs == 0 ? "cell" : cs == 1 ? "charging" : cs == 2 ? "FULL" : "unknown"; }
 
@@ -162,6 +172,11 @@ static void opSequence(float bfv) {
   check(a.est && b.est && d.est && e.est && b.pct <= 95 && e.pct <= 95, what);
   snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): unplugged, the cell is measured, not carried over", bfv);
   check(c.cs == 0 && !c.est && c.pct >= 0, what);
+  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): About says USB  FULL UNKNOWN throughout (%s / %s)", bfv, b.about, e.about);
+  check(!strcmp(a.about, "USB  FULL UNKNOWN") && !strcmp(b.about, "USB  FULL UNKNOWN") &&
+        !strcmp(e.about, "USB  FULL UNKNOWN"), what);
+  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): the corner tag is USB, never CHG (%s)", bfv, b.tag);
+  check(!strcmp(a.tag, "USB") && !strcmp(b.tag, "USB") && !strcmp(e.tag, "USB"), what);
 }
 
 // the same unit left on the cable for ten hours
@@ -216,6 +231,9 @@ static void genuine(float bfv) {
   check(c1.cs == 1 && chg && estOk, what);
   snprintf(what, sizeof what, "working charger (battFullV %.2f): LOW then HIGH is FULL and 100%%, measured by the IC", bfv);
   check(f.cs == 2 && f.pct == 100 && !f.est, what);
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): About goes FULL UNKNOWN, CHARGING, FULL; the tag USB, CHG, USB", bfv);
+  check(!strcmp(p.about, "USB  FULL UNKNOWN") && !strcmp(c1.about, "USB  CHARGING") && !strcmp(f.about, "USB  FULL") &&
+        !strcmp(p.tag, "USB") && !strcmp(c1.tag, "CHG") && !strcmp(f.tag, "USB"), what);
   snprintf(what, sizeof what, "working charger (battFullV %.2f): the charge rate is learned from it", bfv);
   check(learnedRate > 0.2f && learnedRate <= 5.0f, what);
   // after full, the IC tops the cell up: still full (chgLearned)
@@ -309,8 +327,26 @@ static void noRenderReplug(float bfv) {
   check(cell.cs == 0 && !cell.est && runStartT != 0 && runStartPct == cell.pct, what);
 }
 
+// LOW at the plug-in, HIGH a minute later: a stop not yet confirmed
+static void unsettledStop(float bfv) {
+  char what[160];
+  reset(bfv);
+  cellV = 3.95f; wake();
+  usbIn = true; statLow = true;
+  Seen c = wake();
+  statLow = false; minutes(1);
+  Seen u = wake();
+  minutes(3);
+  Seen f = wake();
+  std::printf("  [battFullV %.2f] unsettled stop: %s -> %s -> %s\n", bfv, c.about, u.about, f.about);
+  snprintf(what, sizeof what, "unsettled stop (battFullV %.2f): CHECKING, tag USB, not FULL, not charging", bfv);
+  check(u.cs == 3 && !strcmp(u.about, "USB  CHECKING") && !strcmp(u.tag, "USB") && u.est, what);
+  snprintf(what, sizeof what, "unsettled stop (battFullV %.2f): then FULL once the cable has settled", bfv);
+  check(f.cs == 2 && !strcmp(f.about, "USB  FULL") && f.pct == 100, what);
+}
+
 int main() {
-  for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); noRenderReplug(bfv); }
+  for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); noRenderReplug(bfv); unsettledStop(bfv); }
   std::printf("charge_path_test: %d checks, %d failed\n", checks, fails);
   return fails;
 }
@@ -337,6 +373,15 @@ checks.append(("chargeState() != 2" not in dock and "chargeState() == 2" not in 
 glyph = extract("  void drawBattery(int x, int y) {")
 checks.append(("bool charging = (cs == CS_CHARGING);" in glyph and "CS_UNKNOWN" not in glyph,
                "glyph: the bolt only for CS_CHARGING, never for UNKNOWN"))
+# About's line and the corner tag say what the IC says (charge_state.h)
+about = extract("  void myShowAbout() {")
+checks.append(("chargeAboutLine(cs, chgSeenOn)" in about and "USB  IDLE" not in src and
+               "digitalRead(CHG_STAT_PIN) == LOW ?" not in about,
+               "About: the line comes from chargeAboutLine(), the raw pin and IDLE are gone"))
+checks.append(("strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX" in about,
+               "About: the temperature only where the line still fits"))
+checks.append(('strcpy(tag, "CHG")' not in src and "strcpy(tag, chargeTag(chargeState()));" in src,
+               "tag: CHG only via chargeTag(), never on any cable"))
 for ok, what in checks:
     if not ok:
         print("FAIL source: " + what)
