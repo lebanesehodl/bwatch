@@ -87,6 +87,8 @@ struct Watch {
   int levelPos(){ return 4; } int bg(){ return 0; } int fg(){ return 1; }
   bool myConnectWiFi(){ ++radioStarts; return false; }
   bool syncNTP(){ return false; }
+  // the event cards' presses (#37), on the stack that has them: no card up
+  bool eventPress(int){ return false; } int pressedNow(){ return -1; }
 '''
 
 post = r'''
@@ -129,6 +131,14 @@ int main() {
           "brownout rest, on the charger: MENU opens the menu");
     check(w.radioStarts == 1, "brownout rest, on the charger: Sync NTP starts the radio");
     check(w.resting == RESTING_NO, "brownout rest, on the charger: the press ends the rest");
+  }
+  {
+    // OP's unit on USB: the charge IC says nothing (#47's CS_UNKNOWN, 3).
+    // A cable is a cable: the rest ends there too, or it never would
+    Watch w; w.resting = RESTING_BROWNOUT; w.charger = 3;
+    syncNtpByMenu(w);
+    check(w.menus >= 1 && w.radioStarts == 1 && w.resting == RESTING_NO,
+          "brownout rest, on USB with no charge signal: the press ends the rest, MENU and Sync NTP work");
   }
   {
     // Bitcoin's recovery sequence (1aa6344): MENU on the charger, then

@@ -75,6 +75,14 @@ if CARD_WRAP:
                "    if (drawExit != 1) return;   // 0: it leaves early (a QR view, an event)\n" + _tail + "\n  }\n")
 else:
     methods += "\n  void drawFaceBodyOnce() { chargeState(); if (drawExit == 1) dockEntry(); }\n"
+# JOE's battery figure (the #42 stack's JOE face), the lines between its
+# glyph and its walker taken from drawJoeFace() unchanged
+if "  void drawJoeFace() {" in src:
+    _j = src.index("  void drawJoeFace() {")
+    _a = src.index("    drawBattery(16, 160);\n", _j) + len("    drawBattery(16, 160);\n")
+    _b = src.index("    drawWalker(80, 156);", _a)
+    methods = ("#define HAVE_JOE_BATT 1\n" + methods +
+               "\n  // JOE's battery figure, from drawJoeFace()\n  void joeBattery() {\n" + src[_a:_b] + "  }\n")
 if CARD:
     methods = "#define HAVE_CARD 1\n" + methods
 # the dock's entry, unchanged, up to its loop: who may open it
@@ -92,6 +100,7 @@ if "  bool cellVolts(float &v) {" in src:
     methods = "#define HAVE_CELLVOLTS 1\n" + methods
 
 pre = r'''
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -167,6 +176,10 @@ struct DisplayT {
   void setTextColor(int) {} void setFont(const GFXfont *) {}
   void setCursor(int cx, int cy) { x = cx; y = cy; }
   void print(const char *t) { printed.push_back(t); }
+  void printf(const char *f, ...) {
+    char b[64]; va_list ap; va_start(ap, f); vsnprintf(b, sizeof b, f, ap); va_end(ap);
+    printed.push_back(b);
+  }
 } display;
 static int8_t caseTempC = 99;
 static int dispMode = 0;
@@ -711,6 +724,79 @@ static bool has(const std::string &t, const char *line) {
   return h.find(l) != std::string::npos;
 }
 #endif
+// The figure on the cell after an unplug, on the stack with #30's latch
+// (battery_latch.h): #47's cableOut() ends the plug-in and empties the
+// latch, the first reading on the cell is the run's start level, and from
+// there the latch takes the best of its first minutes, one figure a minute
+static void latchAfterUnplug(float bfv) {
+#ifdef HAVE_LATCH
+  char what[220];
+  reset(bfv); cellV = 3.80f; wake();
+  usbIn = true; wake(); minutes(30); wake();         // half an hour on the cable
+  usbIn = false; cellV = 3.60f; minutes(1);
+  Seen a = wake();                                   // the first on the cell, low after the radio
+  int start = runStartPct; bool runFromNow = runStartT == nowS;
+  nowS += 10; cellV = 3.66f; Seen a2 = wake();       // later in the same minute: the same figure
+  minutes(1); cellV = 3.80f; Seen b = wake();        // a minute on, the cell's real level
+  minutes(1); Seen c = wake();
+  std::printf("  [battFullV %.2f] after the unplug: %d, same minute %d, then %d, %d; run start %d\n",
+              bfv, a.pct, a2.pct, b.pct, c.pct, start);
+  snprintf(what, sizeof what, "latch (battFullV %.2f): the first figure on the cell is a reading, and the run's start (%d, %d)", bfv, a.pct, start);
+  check(a.cs == 0 && a.pct >= 0 && !a.est && start == a.pct && runFromNow, what);
+  snprintf(what, sizeof what, "latch (battFullV %.2f): one figure a minute (%d, %d)", bfv, a.pct, a2.pct);
+  check(a2.pct == a.pct, what);
+  snprintf(what, sizeof what, "latch (battFullV %.2f): a low first reading does not stick, the start window lets it rise (%d -> %d)", bfv, a.pct, b.pct);
+  check(b.pct > a.pct && c.pct == b.pct, what);
+  snprintf(what, sizeof what, "latch (battFullV %.2f): the run's start stays the first reading (%d)", bfv, runStartPct);
+  check(runStartPct == start, what);
+#else
+  (void)bfv;
+#endif
+}
+// JOE keeps its own screen on the cable (no card), so its battery figure
+// says only what it knows: the live reading on the cell, the ~ estimate
+// charging, 100 at FULL, and USB, not a figure, when the IC says nothing
+// (UNKNOWN, CHECKING): the held reading on battery has no label there
+static void joeBatt(float bfv) {
+  char what[200];
+#ifndef HAVE_JOE_BATT
+  (void)bfv; (void)what;
+#else
+  auto line = [](void) { display.printed.clear(); w.joeBattery();
+                         std::string o; for (auto &x : display.printed) o += x; return o; };
+  auto digit = [](const std::string &t) { return t.find_first_of("0123456789") != std::string::npos; };
+  // OP's unit: the IC never says anything
+  reset(bfv); cellV = 3.80f; dispMode = M_JOE; wake();
+  std::string onCell = line();
+  usbIn = true; minutes(1); wake();
+  std::string unk = line();
+  minutes(5); std::string unk5 = line();
+  // a working charger: charging, then HIGH again before it settles
+  // (CHECKING), then settled (FULL), as the card's own sequence
+  reset(bfv); cellV = 3.80f; dispMode = M_JOE; wake();
+  usbIn = true; wake();
+  statLow = true; minutes(1); wake();
+  std::string chg = line();
+  statLow = false; minutes(1); wake();               // HIGH again, unsettled: CHECKING
+  std::string chk = line(); int chkCs = w.chargeState();
+  minutes(10); wake();                               // settled HIGH after LOW: FULL
+  std::string full = line(); int fullCs = w.chargeState();
+  reset(bfv); dispMode = M_JOE; usbIn = true; wake();   // no reading at all
+  std::string none = line();
+  std::printf("  [battFullV %.2f] JOE battery: cell '%s', unknown '%s', charging '%s', checking '%s', none '%s'\n",
+              bfv, onCell.c_str(), unk.c_str(), chg.c_str(), chk.c_str(), none.c_str());
+  snprintf(what, sizeof what, "JOE (battFullV %.2f): on the cell, the live figure, no ~ ('%s')", bfv, onCell.c_str());
+  check(digit(onCell) && onCell.find('~') == std::string::npos && onCell.find('%') != std::string::npos, what);
+  snprintf(what, sizeof what, "JOE (battFullV %.2f): UNKNOWN says USB, no figure, then or later ('%s', '%s')", bfv, unk.c_str(), unk5.c_str());
+  check(unk == "USB" && unk5 == "USB", what);
+  snprintf(what, sizeof what, "JOE (battFullV %.2f): CHARGING shows the ~ estimate ('%s')", bfv, chg.c_str());
+  check(!chg.empty() && chg[0] == '~' && digit(chg), what);
+  snprintf(what, sizeof what, "JOE (battFullV %.2f): CHECKING says USB ('%s'), and with no reading at all too ('%s')", bfv, chk.c_str(), none.c_str());
+  check(chkCs == 3 && chk == "USB" && none == "USB", what);
+  snprintf(what, sizeof what, "JOE (battFullV %.2f): FULL from the IC shows 100%% ('%s', state %d)", bfv, full.c_str(), fullCs);
+  check(fullCs == 2 && full == "100%", what);
+#endif
+}
 static void cardPath(float bfv) {
   char what[220];
 #ifndef HAVE_CARD
@@ -1057,6 +1143,7 @@ static void cardPath(float bfv) {
 
 int main() {
   for (float bfv : { 3.92f, 4.20f }) { cardPath(bfv); }
+  for (float bfv : { 3.92f, 4.20f }) { joeBatt(bfv); latchAfterUnplug(bfv); }
   for (float bfv : { 3.92f, 4.20f }) { dockUnplug(bfv); }
   for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); noRenderReplug(bfv); unsettledStop(bfv);
                                        fromFull(bfv); cableMidReading(bfv); }

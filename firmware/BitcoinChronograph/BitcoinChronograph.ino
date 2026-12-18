@@ -8573,13 +8573,18 @@ public:
     drawSegTime(12, 63, 32, 72, 8, 6, 10, 0.08f, dt.Hour, dt.Minute);
     display.fillRect(12, 142, 176, 1, fg());
 
-    // the battery as everywhere else, and the steps in a five-place field
+    // the battery as everywhere else, and the steps in a five-place field.
+    // On the cable with no word from the charge IC (UNKNOWN), the figure is
+    // the last one on battery, held (#49), and JOE has no room to say so as
+    // the charging card and About do ("On battery"): it says USB instead,
+    // the word chargeTag() uses. The glyph still holds the level. The state
+    // is read before the figure, as About reads it.
     drawBattery(16, 160);
+    int bcs = chargeState();
     int bp = batteryPctShown();                       // sets battEstimated
-    if (bp >= 0) {
-      display.setCursor(16 + 23, 160);                // clear of the low mark
-      display.printf(battEstimated ? "~%d%%" : "%d%%", bp);
-    }
+    display.setCursor(16 + 23, 160);                  // clear of the low mark
+    if (bcs == CS_UNKNOWN) display.print("USB");
+    else if (bp >= 0) display.printf(battEstimated ? "~%d%%" : "%d%%", bp);
     drawWalker(80, 156);
     uint32_t c; int k = joeStepsNow(&c);
     char lab[16] = "", num[12];
