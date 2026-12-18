@@ -94,7 +94,10 @@ static inline bool pxOnlySpace(const char *p, size_t from, size_t n) {
 // The text is exactly one JSON value (RFC 8259) and whitespace, nothing
 // else. ArduinoJson is lenient: it takes 'single quotes', unquoted keys and
 // more, which Coinbase never sends; an answer that is not JSON is not an
-// answer. Strings: no raw control bytes, only JSON's escapes. Numbers:
+// answer. Strings: no raw control bytes, only JSON's escapes, and well-formed
+// UTF-8 (RFC 8259 8.1; RFC 3629: no stray continuation bytes, no overlong
+// forms, no surrogates, nothing past U+10FFFF, nothing cut short), and an
+// escaped surrogate only as a whole high-low pair. Numbers:
 // pxJsonNumber (so at most 31 characters, stricter than JSON; the rates
 // answer has none outside its strings). Nesting at most PX_JSON_DEPTH deep.
 #define PX_JSON_DEPTH 16
@@ -106,6 +109,38 @@ struct PxJsonCheck {
     if (n - i < k || memcmp(p + i, w, k)) return false;
     i += k; return true;
   }
+  // one UTF-8 sequence whose lead byte c was just read (RFC 3629 table)
+  bool utf8(unsigned char c) {
+    int more; unsigned char lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) more = 1;
+    else if (c == 0xE0) { more = 2; lo = 0xA0; }                    // no overlong
+    else if (c >= 0xE1 && c <= 0xEC) more = 2;
+    else if (c == 0xED) { more = 2; hi = 0x9F; }                    // no surrogates
+    else if (c >= 0xEE && c <= 0xEF) more = 2;
+    else if (c == 0xF0) { more = 3; lo = 0x90; }                    // no overlong
+    else if (c >= 0xF1 && c <= 0xF3) more = 3;
+    else if (c == 0xF4) { more = 3; hi = 0x8F; }                    // <= U+10FFFF
+    else return false;               // 80..C1 (stray, overlong 2-byte), F5..FF
+    for (int k = 0; k < more; k++, i++) {
+      if (i >= n) return false;                                     // cut short
+      unsigned char b = (unsigned char)p[i];
+      if (b < (k ? 0x80 : lo) || b > (k ? 0xBF : hi)) return false;
+    }
+    return true;
+  }
+  // four hex digits after \u, as a number; -1 if they are not
+  long hex4() {
+    if (n - i < 4) return -1;
+    long v = 0;
+    for (int k = 0; k < 4; k++, i++) {
+      char h = p[i];
+      int d = (h >= '0' && h <= '9') ? h - '0' : (h >= 'a' && h <= 'f') ? h - 'a' + 10
+            : (h >= 'A' && h <= 'F') ? h - 'A' + 10 : -1;
+      if (d < 0) return -1;
+      v = v * 16 + d;
+    }
+    return v;
+  }
   bool str() {
     if (i >= n || p[i] != '"') return false;
     i++;
@@ -113,18 +148,24 @@ struct PxJsonCheck {
       unsigned char c = (unsigned char)p[i++];
       if (c == '"') return true;
       if (c < 0x20) return false;                                   // raw control, NUL
+      if (c >= 0x80) { if (!utf8(c)) return false; continue; }      // UTF-8, whole
       if (c == '\\') {
         if (i >= n) return false;
         char e = p[i++];
         switch (e) {
           case '"': case '\\': case '/': case 'b': case 'f': case 'n': case 'r': case 't': break;
-          case 'u':
-            for (int k = 0; k < 4; k++, i++) {
-              if (i >= n) return false;
-              char h = p[i];
-              if (!((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F'))) return false;
+          case 'u': {
+            long u = hex4();
+            if (u < 0) return false;
+            if (u >= 0xDC00 && u <= 0xDFFF) return false;           // a lone low half
+            if (u >= 0xD800 && u <= 0xDBFF) {                       // a high half: its
+              if (n - i < 2 || p[i] != '\\' || p[i + 1] != 'u') return false;   // low
+              i += 2;                                               // half next
+              long lo = hex4();
+              if (lo < 0xDC00 || lo > 0xDFFF) return false;
             }
             break;
+          }
           default: return false;
         }
       }

@@ -396,6 +396,72 @@ static void testBitcoinSelection() {
   check(pxSelectDayAgo(&f.refs, S0 + 1740 + 5400 + 3601 + 60) == 0, "bitcoin sel: past the closes kept, none");
 }
 
+// The rates body's bytes: well-formed UTF-8 only (RFC 8259 8.1, RFC 3629),
+// in any field, ignored ones included, and escaped surrogates only as whole
+// pairs. Bitcoin's utf8_review.cpp (0767a7d: 6 checks, 4 failed), plus the
+// table's edges.
+static void testUtf8() {
+  struct C { const char *label; std::string bytes; bool valid; };
+  const C cases[] = {
+    { "ASCII", "hello", true },
+    { "U+00E9 C3 A9", "\xC3\xA9", true },
+    { "U+0080 C2 80, the first 2-byte", "\xC2\x80", true },
+    { "U+07FF DF BF", "\xDF\xBF", true },
+    { "U+0800 E0 A0 80, the first 3-byte", "\xE0\xA0\x80", true },
+    { "U+20AC E2 82 AC", "\xE2\x82\xAC", true },
+    { "U+D7FF ED 9F BF, below the surrogates", "\xED\x9F\xBF", true },
+    { "U+E000 EE 80 80, above them", "\xEE\x80\x80", true },
+    { "U+FFFF EF BF BF", "\xEF\xBF\xBF", true },
+    { "U+10000 F0 90 80 80, the first 4-byte", "\xF0\x90\x80\x80", true },
+    { "U+1F600 F0 9F 98 80", "\xF0\x9F\x98\x80", true },
+    { "U+E0000 F3 A0 80 80", "\xF3\xA0\x80\x80", true },
+    { "U+10FFFF F4 8F BF BF, the last", "\xF4\x8F\xBF\xBF", true },
+    { "escaped pair \\uD83D\\uDE00", "\\uD83D\\uDE00", true },
+    { "escaped \\u00e9 and \\uFFFF", "\\u00e9\\uFFFF", true },
+    { "stray continuation 80", "\x80", false },
+    { "stray continuation BF", "\xBF", false },
+    { "invalid FF", "\xFF", false },
+    { "invalid FE", "\xFE", false },
+    { "overlong C0 AF", "\xC0\xAF", false },
+    { "overlong C1 BF", "\xC1\xBF", false },
+    { "overlong E0 80 AF", "\xE0\x80\xAF", false },
+    { "overlong E0 9F BF", "\xE0\x9F\xBF", false },
+    { "overlong F0 80 80 80", "\xF0\x80\x80\x80", false },
+    { "overlong F0 8F BF BF", "\xF0\x8F\xBF\xBF", false },
+    { "surrogate ED A0 80", "\xED\xA0\x80", false },
+    { "surrogate ED BF BF", "\xED\xBF\xBF", false },
+    { "past U+10FFFF F4 90 80 80", "\xF4\x90\x80\x80", false },
+    { "past U+10FFFF F5 80 80 80", "\xF5\x80\x80\x80", false },
+    { "truncated E2 82", "\xE2\x82", false },
+    { "truncated F0 9F 98", "\xF0\x9F\x98", false },
+    { "lead then ASCII C3 41", "\xC3\x41", false },
+    { "lead then lead C3 C3", "\xC3\xC3", false },
+    { "3-byte with a lead inside E2 C3 AC", "\xE2\xC3\xAC", false },
+    { "escaped lone high \\uD800", "\\uD800", false },
+    { "escaped lone low \\uDC00", "\\uDC00", false },
+    { "escaped high, then \\u0041", "\\uD800\\u0041", false },
+    { "escaped high, then x", "\\uD800x", false },
+    { "escaped high, high", "\\uDBFF\\uDBFF", false },
+  };
+  for (const C &c : cases) {
+    std::string body = "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"}},\"note\":\"";
+    body += c.bytes; body += "\"}";
+    float fresh[3] = { -1, -1, -1 };
+    bool strict = pxJsonStrict(body.data(), body.size());
+    bool took = pxParseRates(body.data(), body.size(), CODES, 3, fresh);
+    uint32_t target = 95000;
+    bool rang = pxTargetStep(&target, PX_BELOW, fresh[0]);
+    bool ok = c.valid ? (strict && took && fresh[0] == 94000.0f)
+                      : (!strict && !took && fresh[0] == 0 && !rang && target == 95000);
+    check(ok, (std::string("utf8: ") + c.label + (c.valid ? " passes" : " is refused, no TARGET")).c_str());
+    // the same bytes in a key, and raw outside any string
+    std::string key = "{\"" + c.bytes + "\":1,\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"}}}";
+    check(pxJsonStrict(key.data(), key.size()) == c.valid, (std::string("utf8 key: ") + c.label).c_str());
+  }
+  const char raw[] = "{\"a\":\xC3\xA9}";
+  check(!pxJsonStrict(raw, sizeof raw - 1), "utf8: raw UTF-8 outside a string is refused");
+}
+
 // One observation's 24H pair (px24Pair): the close chosen for its time and
 // the percent from its price on that close, or nothing at all.
 static void testPair() {
@@ -455,6 +521,7 @@ int main() {
   testBitcoinCases();
   testBitcoinSelection();
   testPair();
+  testUtf8();
   testAlerts();
   printf("price_input_test: %d checks, %d failed\n", checks, fails);
   return fails;
