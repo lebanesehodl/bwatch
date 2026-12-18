@@ -39,7 +39,15 @@ if "  void cableOut() {" in src:          # the fix's one place that ends a plug
     names.append("  void cableOut() {")
 if "  bool cellVolts(float &v) {" in src:   # a sample of the cell, or none
     names.append("  bool cellVolts(float &v) {")
+if "  void cableGone() {" in src:            # every observed disconnect
+    names.append("  void cableGone() {")
 methods = "\n".join(extract(n) for n in names)
+# the dock's teardown, after its own debounced pin reads saw the cable go
+# (from its exit line to its end, unchanged)
+_d = src.index("  void dockedLoop() {")
+_t = src.index('    Serial.println("[dock] exit (usb removed)");', _d)
+_e = src.index("\n  }\n", _t) + len("\n  }")
+methods += "\n  void dockTeardown() {\n" + src[_t:_e] + "\n"
 if "  bool cellVolts(float &v) {" in src:
     methods = "#define HAVE_CELLVOLTS 1\n" + methods
 
@@ -86,7 +94,10 @@ int digitalRead(int pin) {
   if (pin == CHG_STAT_PIN) return statLow ? LOW : HIGH;
   return HIGH;
 }
-struct SerialT { int printf(const char*, ...) { return 0; } } Serial;
+struct SerialT { int printf(const char*, ...) { return 0; } void println(const char*) {} } Serial;
+#define WIFI_OFF 0
+struct WiFiT { void mode(int) {} } WiFi;
+void btStop() {}
 static float learnedRate = -1;
 struct Preferences {
   bool begin(const char*, bool) { return true; } void end() {}
@@ -443,7 +454,44 @@ static void cableMidReading(float bfv) {
 #endif
 }
 
+// The dock leaves on its own debounced pin reads, with no chargeState() call
+// between; a silent replug must not inherit the last plug-in's FULL
+static void dockUnplug(float bfv) {
+  char what[200];
+  reset(bfv);
+  cellV = 3.80f * bfv / 4.20f;
+  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;   // the hourly log's last
+  wake();
+  usbIn = true; statLow = true; wake(); minutes(12); wake();
+  statLow = false; minutes(1);
+  Seen f = wake();
+  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): a genuine FULL first", bfv);
+  check(f.cs == 2 && chgLearned, what);
+  w.inDocked = true;
+  usbIn = false;                                // the dock's six low reads saw it
+  w.dockTeardown();
+  usbIn = true; statLow = false;                // replugged, the IC silent
+  Seen r = wake();
+  std::printf("  [battFullV %.2f] dock exit then silent replug: %s %s%d%%, seen LOW %d, learned %d\n", bfv,
+              nm(r.cs), r.est ? "~" : "", r.pct, chgSeenOn, chgLearned);
+  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): the replug is a new plug-in, UNKNOWN, ~95 at most, not FULL", bfv);
+  check(!w.inDocked && r.cs == 3 && !chgSeenOn && !chgLearned && r.est && r.pct <= 95, what);
+  minutes(USB_SETTLE_MIN + 1);
+  Seen s2 = wake();
+  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): and still not FULL once settled, the IC silent", bfv);
+  check(s2.cs == 3, what);
+  // the settle clock restarts too: after the dock's exit, a replug whose IC
+  // charges and stops within a minute is still being confirmed, not FULL
+  w.inDocked = true; usbIn = false; w.dockTeardown();
+  usbIn = true; statLow = true; wake();
+  statLow = false; minutes(1);
+  Seen q = wake();
+  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): a quick LOW then HIGH after the replug is CHECKING, not FULL (%s)", bfv, nm(q.cs));
+  check(q.cs == 3 && chgSeenOn, what);
+}
+
 int main() {
+  for (float bfv : { 3.92f, 4.20f }) { dockUnplug(bfv); }
   for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); noRenderReplug(bfv); unsettledStop(bfv);
                                        fromFull(bfv); cableMidReading(bfv); }
   std::printf("charge_path_test: %d checks, %d failed\n", checks, fails);
@@ -481,6 +529,10 @@ checks.append(("strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX" in about,
                "About: the temperature only where the line still fits"))
 checks.append(('strcpy(tag, "CHG")' not in src and "strcpy(tag, chargeTag(chargeState()));" in src,
                "tag: CHG only via chargeTag(), never on any cable"))
+# Every observed disconnect ends the plug-in in one place
+checks.append(("      cableGone();\n" in extract("  int chargeState() {") and
+               "    cableGone();" in dock[dock.index('[dock] exit (usb removed)'):],
+               "unplug: chargeState() and the dock's exit both end the plug-in through cableGone()"))
 # The hourly log samples the cell through cellVolts(), never after a check
 # made only before the sample
 checks.append(("(wakeMin - vlogWake >= 60 || vlogWake == 0) && cellVolts(v)) {" in src and

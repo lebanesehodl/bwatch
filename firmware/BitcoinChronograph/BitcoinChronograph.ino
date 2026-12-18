@@ -5018,6 +5018,18 @@ public:
     runStartT = rtcNow(); runStartPct = -1; runProf = battProfile;
   }
 
+  // The cable has been seen to go: end the plug-in and forget what the IC
+  // said during it. chargeState()'s unplug branch and the dock's debounced
+  // exit both come here, so every observed disconnect resets the same
+  // history. The dock used to leave on its own pin reads, and a replug before
+  // the next chargeState() then inherited FULL and 100% (Bitcoin's review of
+  // 15ac37e). usbSeenWake = 0 also restarts chargeState()'s settle clock.
+  void cableGone() {
+    if (usbSeenWake != 0 || chgFromT != 0 || chgLearned) cableOut();
+    usbSeenWake = 0;
+    chgSeenOn = false;
+  }
+
   // one battery model for the whole firmware: the glyph on the face and the
   // number in About read from this, so they cannot drift apart.
   // LiPo under a light load, approximated piecewise — the cell spends most
@@ -5030,8 +5042,8 @@ public:
     static uint32_t usbSeenMs = 0;        // this boot only; millis() resets
     pinMode(USB_DET_PIN, INPUT);
     if (digitalRead(USB_DET_PIN) != 1) {
-      if (usbSeenWake != 0 || chgFromT != 0 || chgLearned) cableOut();
-      usbSeenWake = 0; usbSeenMs = 0;
+      cableGone();
+      usbSeenMs = 0;
       return chargeVerdict(false, false, chgSeenOn, false);
     }
     if (usbSeenWake == 0) { usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis(); }
@@ -12568,6 +12580,8 @@ public:
     Serial.println("[dock] exit (usb removed)");
     WiFi.mode(WIFI_OFF); btStop();
     inDocked = false;
+    cableGone();                     // seen to go: the plug-in ends here, not
+                                     // at whatever sample comes next
   }
 #endif
 
