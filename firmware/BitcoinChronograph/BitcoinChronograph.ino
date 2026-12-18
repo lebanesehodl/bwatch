@@ -1165,14 +1165,23 @@ public:
   // RTC memory still held. Never the display currency either (btcPrice is
   // fxRate[curIdx]): USD always, so switching to yen cannot look like a move.
   // One buzz at most, the alarm's before STEP's; each alert keeps its state.
+  // One observation: this USD price at one UTC time. The day-ago close is
+  // chosen for that time (from dayRefs, while the candles are at most
+  // PX24_FRESH_MIN old), and PRC's 24H is published from this price on that
+  // close here, with the alert, not in a second call at another moment
+  // (a separate refresh24h() once ran earlier in fetchAll, for an earlier
+  // time, and left PRC beside a close it had not used).
+  // No close: PRC says --, 24H waits, TARGET and STEP still judge the price.
   void priceObserved(float usd) {
     if (!pxUsable(usd)) return;
-    uint32_t now = rtcUtcNow();
-    refreshDayAgo(now);                          // the day-ago close for now
+    uint32_t now = rtcUtcNow();                  // the one time for this price
+    Px24Pair pair = px24Pair(&dayRefs, usd, now, px24DayOk(true, candleWake, wakeMin));
+    dayAgoUsd    = pair.day;                     // published together: PRC,
+    dayAgoFull   = pair.ok;                      // the screens and the alert
+    btcChange24h = pair.pct;                     // all show this one pair
     PxState st = { pxTgtUsd, pxTgtDir, px24Pct10, px24State,
                    pxStepUnit, priceStep, pxStepPct10, priceAnchor };
-    PxResult r = pxObserve(&st, usd, dayAgoUsd,
-                           px24DayOk(dayAgoFull, candleWake, wakeMin));
+    PxResult r = pxObserve(&st, usd, pair.day, pair.ok);
     pxTgtUsd = st.tgtUsd; px24State = st.p24State; priceAnchor = st.anchor;
     if (r.d24 || r.step)
       Serial.printf("[price] %.0f: 24h %d step %d (anchor %.0f)\n",
@@ -1185,7 +1194,7 @@ public:
         fireEvent(EV_PRICE, true);
       }
       if (r.d24) {
-        ev24Seen = usd; ev24From = dayAgoUsd; ev24At = px24Pct10;
+        ev24Seen = usd; ev24From = pair.day; ev24At = px24Pct10;
         ev24Dir = (int8_t)r.d24; ev24T = utc;
         fireEvent(EV_P24, true);
       }
@@ -1205,27 +1214,6 @@ public:
   uint32_t rtcUtcNow() {
     tmElements_t t; RTC.read(t);
     return (uint32_t)(makeTime(t) - settings.gmtOffset);
-  }
-
-  // The day-ago price at UTC now, for PRC's 24H and the 24H alert alike:
-  // chosen from dayRefs for this moment (pxSelectDayAgo: an exact close at
-  // now - 24 h, or the nearer of a consecutive pair around it), while the
-  // candles it came from are at most PX24_FRESH_MIN old. 0: none.
-  float dayAgoAt(uint32_t now) {
-    return px24DayOk(true, candleWake, wakeMin) ? pxSelectDayAgo(&dayRefs, now) : 0;
-  }
-  void refreshDayAgo(uint32_t now) {
-    dayAgoUsd  = dayAgoAt(now);
-    dayAgoFull = dayAgoUsd > 0;
-  }
-
-  // PRC's 24H %, and 24H's: the USD price now against the close a day back.
-  // One place, so the face and the alert cannot disagree. No day-ago close:
-  // PRC says -- (dayAgoUsd 0).
-  void refresh24h() {
-    refreshDayAgo(rtcUtcNow());
-    if (dayAgoUsd > 0 && fxRate[0] > 0)
-      btcChange24h = ((fxRate[0] - dayAgoUsd) / dayAgoUsd) * 100.0f;
   }
 
   // parse /api/v1/blocks extras, HEIGHT-STAMPED: the extras indexer
@@ -1408,7 +1396,8 @@ public:
     PxDayRefs refs;
     float base = 0;
     bool full = false;
-    if (!pxAcceptCandles(body.c_str(), body.length(), rtcUtcNow(), &c, &refs, &base, &full)) {
+    uint32_t now = rtcUtcNow();
+    if (!pxAcceptCandles(body.c_str(), body.length(), now, &c, &refs, &base, &full)) {
       Serial.println("[chart] candles refused");
       return false;
     }
@@ -1423,13 +1412,16 @@ public:
     // now - 24 h, or the nearer of the two an hour apart around it
     // (pxSelectDayAgo; a row closes an hour after its start). The 24th
     // row's close (the old baseline) was ~22.5 h back. The closes near 24 h
-    // back are kept, and every later price chooses again for its own time.
-    // An answer that cannot give one clears it: no older baseline lives on,
+    // back are kept, and every later price chooses again for its own time
+    // (priceObserved). Until then PRC's 24H is this answer's own pair: its
+    // newest close on the close chosen for this fetch's time (px24Pair). An
+    // answer that cannot give one clears it: no older baseline lives on,
     // PRC says --, and 24H waits.
-    dayRefs    = refs;
-    dayAgoUsd  = base;
-    dayAgoFull = full;
-    if (base > 0) btcChange24h = ((c.close[0] - base) / base) * 100.0f;
+    dayRefs = refs;
+    Px24Pair pair = px24Pair(&refs, c.close[0], now, true);
+    dayAgoUsd    = pair.day;
+    dayAgoFull   = pair.ok;
+    btcChange24h = pair.pct;
     Serial.printf("[chart] %d candles (%d kept), day ago %s %.2f, 24h %.2f%%\n",
                   c.total, c.rows, base > 0 ? "" : "NONE", base, btcChange24h);
     return true;   // the %% is USD-derived and reused for every
@@ -1677,9 +1669,8 @@ public:
       syncStep(SY_PRICE, ok ? t : "NO ANSWER", ok ? 1 : 2);
       syncStep(SY_TIP, "MEMPOOL", 0);
     }
-    // the 24h change follows the live price between chart fetches: today's
-    // price against the cached close from a day ago
-    refresh24h();
+    // PRC's 24H follows the live price between chart fetches: published by
+    // priceObserved(usdNow) below, with the alerts, for one time and price
 
     if (tierDue(fngWake, FNG_EVERY_MIN, all)) {
       HTTPClient http; http.setConnectTimeout(4000);
@@ -11357,7 +11348,7 @@ public:
       display.setFont(NULL);
       centerText("PRICE ALERTS - USD", 12, NULL);
       char v[20], sub[32], g[16], h[16];
-      float now = lastUsd(), day = 0;
+      float now = lastUsd();
       // TARGET
       if (pxTgtUsd > 0) {
         fmtGrouped(pxTgtUsd, v, 20);
@@ -11374,8 +11365,8 @@ public:
           snprintf(sub, 32, "RANG UP - REARMS < +%u.%02u%%", half / 100, half % 100);
         else if (px24State & PX24_DOWN)
           snprintf(sub, 32, "RANG DOWN - REARMS > -%u.%02u%%", half / 100, half % 100);
-        else if (now > 0 && (day = dayAgoAt(rtcUtcNow())) > 0)
-          snprintf(sub, 32, "NOW %+.1f%%", ((double)now - day) / day * 100.0);
+        else if (dayAgoUsd > 0)                     // the last observation's
+          snprintf(sub, 32, "NOW %+.1f%%", btcChange24h);   // pair, as PRC
         else snprintf(sub, 32, "NO FULL DAY OF PRICES YET");
       } else { snprintf(v, 20, "OFF"); snprintf(sub, 32, "THE DAY'S CHANGE, BOTH WAYS"); }
       drawAlarmRow(1, row == 1, "24H", "ROLLING DAY", v, sub);
@@ -11472,9 +11463,8 @@ public:
       } else if (kind == PK_24H) {
         snprintf(l1, 34, "THE DAY'S CHANGE, UP OR DOWN");
         snprintf(l2, 34, "RINGS AT +%ld.%ld%% AND -%ld.%ld%%", v / 10, v % 10, v / 10, v % 10);
-        float day = now > 0 ? dayAgoAt(rtcUtcNow()) : 0;
-        if (day > 0)
-          snprintf(l3, 34, "24H NOW %+.1f%%", ((double)now - day) / day * 100.0);
+        if (dayAgoUsd > 0)                          // the pair PRC shows
+          snprintf(l3, 34, "24H NOW %+.1f%%", btcChange24h);
         else snprintf(l3, 34, "NO FULL DAY OF PRICES YET");
       } else {
         snprintf(l1, 34, "A BUZZ EACH MOVE THIS BIG");
@@ -12911,8 +12901,8 @@ public:
             && http.GET() == 200) {
           float usdNow;
           if (readRates(http, &usdNow)) {   // every currency refreshed
-            priceObserved(usdNow);          // in one docked call
-            refresh24h();                   // PRC's 24H follows it too
+            priceObserved(usdNow);          // alerts and PRC's 24H, one
+                                            // observation
             applyCurrency();
             redraw = true;
           }

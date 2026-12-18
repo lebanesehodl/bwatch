@@ -345,3 +345,22 @@ static inline bool pxAcceptCandles(const char *b, size_t n, int64_t nowUtc, PxCa
   *full = base > 0;
   return true;
 }
+
+// One price observation's 24H pair, published together: the day-ago close
+// chosen for this observation's own UTC time, and the change from this
+// observation's own USD price on it. PRC's 24H, the screens' NOW lines and
+// the 24H alert all take this one pair, so none can show a close chosen for
+// one moment beside a percent worked out at another (Bitcoin's fetch-order
+// review of e16b299). ok false: no close (not fresh, unusable price or
+// clock, no exact close or consecutive bracket): day 0, pct 0, PRC says --.
+struct Px24Pair { float day, pct; bool ok; };
+static inline Px24Pair px24Pair(const PxDayRefs *refs, float usd, int64_t nowUtc, bool fresh) {
+  Px24Pair p = { 0, 0, false };
+  if (!fresh || !pxUsable(usd)) return p;
+  float day = pxSelectDayAgo(refs, nowUtc);
+  if (day <= 0) return p;
+  p.day = day;
+  p.pct = (float)(((double)usd - day) / day * 100.0);
+  p.ok = true;
+  return p;
+}

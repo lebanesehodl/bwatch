@@ -7,6 +7,7 @@
 // day-ago close; then the false TARGET and 24H alerts those made, through
 // the same functions the sketch calls. Exit status: the number of failures.
 #include <stdio.h>
+#include <cmath>
 #include <string>
 #include <vector>
 #include <utility>
@@ -395,6 +396,38 @@ static void testBitcoinSelection() {
   check(pxSelectDayAgo(&f.refs, S0 + 1740 + 5400 + 3601 + 60) == 0, "bitcoin sel: past the closes kept, none");
 }
 
+// One observation's 24H pair (px24Pair): the close chosen for its time and
+// the percent from its price on that close, or nothing at all.
+static void testPair() {
+  auto bs = [](int n) {
+    std::string b = "[";
+    for (int k = 0; k < n; ++k) {
+      if (k) b += ",";
+      b += "[" + std::to_string(1800000000LL - 3600LL * k) + ",90000,110000,100000," +
+           (k == 25 ? "95000" : "100000") + ",1]";
+    }
+    return b + "]";
+  };
+  Got f = accept(bs(30), S0 + 1740);
+  Px24Pair a = px24Pair(&f.refs, 100000, S0 + 1740, true);
+  check(a.ok && a.day == 95000.0f && fabsf(a.pct - 5.263158f) < 1e-4f, "pair: :29, 100,000 on 95,000 is +5.2632 %");
+  Px24Pair b = px24Pair(&f.refs, 100000, S0 + 1860, true);
+  check(b.ok && b.day == 100000.0f && b.pct == 0.0f, "pair: :31, the same price on its own close is 0 %");
+  Px24Pair m = px24Pair(&f.refs, 90250, S0 + 1800, true);
+  check(m.ok && m.day == 95000.0f && fabsf(m.pct + 5.0f) < 1e-4f, "pair: :30 takes the earlier close, -5 %");
+  Px24Pair n1 = px24Pair(&f.refs, 100000, S0 + 1860, false);
+  Px24Pair n2 = px24Pair(&f.refs, 0, S0 + 1860, true);
+  Px24Pair n3 = px24Pair(&f.refs, NAN, S0 + 1860, true);
+  Px24Pair n4 = px24Pair(&f.refs, 100000, 0, true);
+  Px24Pair n5 = px24Pair(&f.refs, 100000, S0 + 1740 + 5400 + 3601 + 60, true);
+  bool none = true;
+  for (const Px24Pair &q : { n1, n2, n3, n4, n5 }) none = none && !q.ok && q.day == 0 && q.pct == 0;
+  check(none, "pair: stale candles, no price, NaN, no clock, past the closes kept: nothing");
+  PxDayRefs empty = {};
+  Px24Pair e = px24Pair(&empty, 100000, S0, true);
+  check(!e.ok && e.day == 0 && e.pct == 0, "pair: no closes kept, nothing");
+}
+
 // The alerts through what the sketch runs: a real day rings, a real BTC
 // price rings TARGET, and a refused answer leaves the old state's clock alone.
 static void testAlerts() {
@@ -421,6 +454,7 @@ int main() {
   testDayAgo();
   testBitcoinCases();
   testBitcoinSelection();
+  testPair();
   testAlerts();
   printf("price_input_test: %d checks, %d failed\n", checks, fails);
   return fails;

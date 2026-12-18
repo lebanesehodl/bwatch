@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Deliberate breaks of price_alarm.h, price_input.h and event_queue.h. Each one must make
+# Deliberate breaks of price_alarm.h, price_input.h, event_queue.h and the
+# sketch's price path (BitcoinChronograph.ino, through price_path_test.py). Each one must make
 # its host test fail, or the test is not testing it. Not part of build.sh
 # (one compile each); run it after changing a header or its test:
 #   cd firmware && python3 ci/price_alarm_mutants.py
@@ -82,6 +83,19 @@ M = [
   ("price_input.h", "    if (depth > PX_JSON_DEPTH || i >= n) return false;", "    if (i >= n) return false;", "json: no depth cap"),
   ("price_input.h", "  j.ws();\n  return j.i == n;", "  return true;", "json: anything after the value"),
   ("price_input.h", "    if (c == 'n') return lit(\"null\");", "    if (c == 'n') return lit(\"null\");\n    if (c == 'N') return lit(\"NaN\");", "json: NaN as a literal"),
+  # px24Pair: one observation's 24H pair
+  ("price_input.h", "  if (!fresh || !pxUsable(usd)) return p;", "  if (!pxUsable(usd)) return p;", "pair: stale candles still give a pair"),
+  ("price_input.h", "  if (day <= 0) return p;\n", "", "pair: no close still counts"),
+  ("price_input.h", "  p.pct = (float)(((double)usd - day) / day * 100.0);", "  p.pct = (float)(((double)day - usd) / usd * 100.0);", "pair: percent the wrong way round"),
+  # the sketch's price path (price_path_test.py, functions taken from the .ino)
+  ("BitcoinChronograph.ino", "    Px24Pair pair = px24Pair(&dayRefs, usd, now, px24DayOk(true, candleWake, wakeMin));",
+                             "    Px24Pair pair = { dayAgoUsd, btcChange24h, dayAgoFull };", "path: the price reuses the cached pair"),
+  ("BitcoinChronograph.ino", "    btcChange24h = pair.pct;                     // all show this one pair\n", "", "path: PRC's percent left from another moment"),
+  ("BitcoinChronograph.ino", "    Px24Pair pair = px24Pair(&refs, c.close[0], now, true);", "    Px24Pair pair = px24Pair(&refs, c.close[0], now + 120, true);", "path: the candle pair for another time"),
+  ("BitcoinChronograph.ino", "    uint32_t now = rtcUtcNow();                  // the one time for this price",
+                             "    uint32_t now = rtcUtcNow() ? rtcUtcNow() : 1800001740;", "path: no clock, an older time stands in"),
+  ("BitcoinChronograph.ino", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow))\n", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow)) { if (dayAgoUsd > 0) btcChange24h = 0; }\n    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow))\n", "path: fetchAll writes PRC's 24H itself"),
+  ("BitcoinChronograph.ino", "            priceObserved(usdNow);          // alerts and PRC's 24H, one\n", "", "path: the dock observes nothing"),
   ("event_queue.h", "typedef uint16_t ev_t;", "typedef uint8_t ev_t;", "events: ev_t back to uint8_t"),
   ("event_queue.h", "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (ev_t)~ev); }",
                     "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (uint8_t)~ev); }", "evClear: (uint8_t)~ev mask"),
@@ -104,6 +118,12 @@ AJ = os.environ.get("ARDUINOJSON", "ci/.build/sketchbook/libraries/ArduinoJson/s
 
 def run(tmp, test):
   exe = os.path.join(tmp, test)
+  if test == "price_path_test":      # the sketch's own functions, taken out
+    r = subprocess.run(["python3", "ci/price_path_test.py", os.path.join(tmp, "BitcoinChronograph.ino"),
+                        AJ, tmp, os.path.join(tmp, "work")], capture_output=True, text=True)
+    if "CalledProcessError" in r.stderr: return "compile error"
+    out = [l for l in r.stdout.strip().splitlines() if "checks" in l or l.startswith("FAIL")]
+    return f"exit {r.returncode}: {out[-1] if out else ''}"
   c = subprocess.run(["c++", "-std=c++11", "-Wall", "-Wextra", "-I", tmp, "-I", AJ,
                       f"ci/{test}.cpp", "-o", exe], capture_output=True, text=True)
   if c.returncode: return "compile error"
@@ -114,7 +134,7 @@ def run(tmp, test):
 killed = 0
 for f, old, new, label in M:
   tmp = tempfile.mkdtemp()
-  for h in ("price_alarm.h", "event_queue.h", "price_input.h"): shutil.copy(os.path.join(SK, h), tmp)
+  for h in ("price_alarm.h", "event_queue.h", "price_input.h", "BitcoinChronograph.ino"): shutil.copy(os.path.join(SK, h), tmp)
   src = open(os.path.join(tmp, f)).read()
   olds, news = (old, new) if isinstance(old, tuple) else ((old,), (new,))
   for o, nw in zip(olds, news):
@@ -124,7 +144,7 @@ for f, old, new, label in M:
     src = src.replace(o, nw)
   open(os.path.join(tmp, f), "w").write(src)
   test = {"price_alarm.h": "price_alarm_test", "event_queue.h": "event_queue_test",
-          "price_input.h": "price_input_test"}[f]
+          "price_input.h": "price_input_test", "BitcoinChronograph.ino": "price_path_test"}[f]
   res = run(tmp, test)
   # a break that does not compile proves nothing, unless that is the point
   # (ev_t as uint8_t trips event_queue.h's static_assert)
