@@ -140,6 +140,15 @@ WX_PROBE="$tmp/wx_live_probe" WX_LIVE_REQUIRED="${WX_LIVE_REQUIRED:-${GITHUB_ACT
 python3 "$here/rest_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
   "$tmp/rest_path" "$cxx"
 
+# and the charge state (charge_state.h): full only from the charge IC, never
+# from the charger rail's voltage or time on the cable; then the sketch's own
+# battery code, extracted and run against stubs, OP's Dec 18 sequence included
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+  "$here/charge_state_test.cpp" -o "$tmp/charge_state_test"
+"$tmp/charge_state_test"
+python3 "$here/charge_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/charge_path" "$cxx"
+
 # The commit this builds, stamped into the firmware for About (FW_ID in the
 # sketch) and into the images' names below: the same seven characters.
 commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"

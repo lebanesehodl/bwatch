@@ -45,6 +45,7 @@
 #include "event_queue.h"        // the event queue's kinds and bookkeeping
 #include "price_input.h"        // the Coinbase answers, checked whole
 #include "rest_guard.h"         // out of charge: when the watch stops
+#include "charge_state.h"       // what the charger is doing, from its pin
 #include "qrcodegen_local.h"    // ricmoo/QRCode, vendored into the sketch
                                 // folder because the ESP32 core ships its
                                 // own qrcode.h that shadows the library
@@ -729,6 +730,7 @@ RTC_DATA_ATTR uint8_t  lastWhy       = 0;      // awake/rest/night, and if awake
                                                // stopped resting says why)
 RTC_DATA_ATTR uint8_t  facePartials  = 0;      // partial face refreshes since
                                                // the last full one
+#define DRAWN_CARD 100                         // drawnMode: the charging card
 RTC_DATA_ATTR int8_t   drawnMode     = -1;     // the face (and WAL view) the
 RTC_DATA_ATTR int8_t   drawnView     = -1;     // panel last showed: a change is
                                                // the big redraw that ghosts
@@ -780,7 +782,9 @@ RTC_DATA_ATTR uint8_t  runProf      = 0;    // and the battery profile
 RTC_DATA_ATTR int16_t  restHrsShown = -2;   // hours printed on the rest face
 RTC_DATA_ATTR int8_t   chgFromPct   = -1;   // level when the cable went in
 RTC_DATA_ATTR uint32_t chgFromT     = 0;    // RTC time then (0: not charging)
-RTC_DATA_ATTR bool     chgLearned   = false;// this charge already measured
+RTC_DATA_ATTR bool     chgLearned   = false;// a FULL seen on this plug-in (the
+                                             // rate is learned from it when the
+                                             // charge was long enough)
 RTC_DATA_ATTR int8_t   shownBattPct = -1;   // last percentage About printed.
                                            // held monotonic while discharging:
                                            // a voltage-derived figure jitters,
@@ -5168,54 +5172,72 @@ public:
     }
   }
 
+  // The cable came out. This plug-in ends here, whether or not anything was
+  // drawn while it was out: chargeState() is the one place that always sees
+  // it. Before, only an on-cell battery figure ended it, so a replug before
+  // any draw carried the last plug-in over, chgLearned's 100% included, onto
+  // an IC that said nothing (A's review of #47). The next figure on the cell
+  // is measured afresh, and it is also where this run on the cell starts.
+  void cableOut() {
+    chgFromT = 0; chgFromPct = -1; chgLearned = false;
+    shownBattPct = -1;
+    runStartT = rtcNow(); runStartPct = -1; runProf = battProfile;
+  }
+
+  // The cable has been seen to go: end the plug-in and forget what the IC
+  // said during it. chargeState()'s unplug branch and the dock's debounced
+  // exit both come here, so every observed disconnect resets the same
+  // history. The dock used to leave on its own pin reads, and a replug before
+  // the next chargeState() then inherited FULL and 100% (Bitcoin's review of
+  // 15ac37e). usbSeenWake = 0 also restarts chargeState()'s settle clock.
+  void cableGone() {
+    if (usbSeenWake != 0 || chgFromT != 0 || chgLearned) cableOut();
+    usbSeenWake = 0;
+    chgSeenOn = false;
+    plugInNow = false;
+    dockAsked = false;               // a DOWN on the card was for that plug-in
+  }
+  // The cable was first seen and no dock check or face draw has run since
+  // (chargeState() sets it; dockedLoop(), the end of drawFaceBody() and
+  // cableGone() clear it). Not RTC: a later wake, or a later press in this
+  // run, is not the plug-in, so a button held then is a press, not "held
+  // while plugging in".
+  bool plugInNow = false;
+
   // one battery model for the whole firmware: the glyph on the face and the
   // number in About read from this, so they cannot drift apart.
   // LiPo under a light load, approximated piecewise — the cell spends most
   // of its life on the flat part of the curve, so a straight 3.3-4.2 line
   // reports "half empty" while the watch is really near full.
-  // 0 = running on the cell, 1 = charging, 2 = on charge and terminated.
-  //
-  // The status line is read with a pull-up, so an UNCONNECTED pin also reads
-  // HIGH — indistinguishable from "charge complete". A watch plugged in at
-  // 71% would then claim to be full instantly, which is what it did. So HIGH
-  // only counts as terminated when the cell's voltage agrees; otherwise we
-  // assume charging, which is the safe reading and true far more often.
+  // CS_CELL (0) on the cell, CS_CHARGING (1), CS_FULL (2) the IC charged
+  // and stopped, CS_UNKNOWN (3) cable in but the IC says nothing usable.
+  // The decision, and why the voltage has no say in it: charge_state.h.
   int chargeState() {
     static uint32_t usbSeenMs = 0;        // this boot only; millis() resets
     pinMode(USB_DET_PIN, INPUT);
-    if (digitalRead(USB_DET_PIN) != 1) { usbSeenWake = 0; usbSeenMs = 0; chgSeenOn = false; return 0; }
-    if (usbSeenWake == 0) { usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis(); }
+    if (digitalRead(USB_DET_PIN) != 1) {
+      cableGone();
+      usbSeenMs = 0;
+      return chargeVerdict(false, false, chgSeenOn, false);
+    }
+    if (usbSeenWake == 0) {               // the cable, first seen: a plug-in
+      usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis();
+      plugInNow = true;
+    }
     pinMode(CHG_STAT_PIN, INPUT_PULLUP);
     delayMicroseconds(60);
-    if (digitalRead(CHG_STAT_PIN) == LOW) { chgSeenOn = true; return 1; }   // charging
-
-    // CHG_STAT high means "not actively charging", which is true both of a
-    // finished charge and of the first moments after plugging in, before the
-    // IC has started. The voltage cannot break the tie: with USB attached the
-    // ADC reads the charger rail, not the resting cell, so it shows about
-    // 4.2 V the instant the cable goes in whatever the cell holds. That is
-    // why a watch at 60% jumped straight to 100%.
-    //
-    // So a terminated charge has to earn it: the cable has to have been in
-    // for a while, and only then does the voltage get a say.
-    // Two clocks, because neither runs in every case. wakeMin advances only
+    bool low = digitalRead(CHG_STAT_PIN) == LOW;
+    // A LOW then HIGH within the first minutes is a top-off or a glitch, not
+    // yet a finished charge: the cable has to have been in a while. Two
+    // clocks, because neither runs in every case. wakeMin advances only
     // on minute wakes, which stop while the watch is docked; millis() runs
     // while awake but resets on every boot, and a flat cell means a boot.
-    // Either reaching USB_SETTLE_MIN is enough. It was 25, which covered the
-    // IC's start-up many times over and cost a reflash on a full, plugged-in
-    // watch 25 minutes of a low figure: a charge IC starts within seconds of
-    // power, so a status still high minutes later means it has finished (or
-    // the cell is above its recharge threshold, which is full for us).
+    // Either reaching USB_SETTLE_MIN is enough.
     uint32_t onWakes = (wakeMin >= usbSeenWake) ? wakeMin - usbSeenWake : 0;
     uint32_t onMs    = millis() - usbSeenMs;
-    if (onWakes < USB_SETTLE_MIN &&
-        onMs < USB_SETTLE_MIN * 60UL * 1000UL) return 1;           // too soon
-    // A chip that was never seen charging on this plug-in has not finished
-    // a charge: it has not started one (a weak cable, a warm cell). Oct 18:
-    // plugged in at 3.70 V (25%), status idle, rail 3.915 V, and the
-    // calibration lifted that just past 4.05: "full" in 3 minutes. Without a
-    // charge seen, only a cell that is really at the top counts as full.
-    return (battVoltsTrue() >= (chgSeenOn ? 4.05f : 4.15f)) ? 2 : 1;
+    bool settled = onWakes >= USB_SETTLE_MIN ||
+                   onMs >= USB_SETTLE_MIN * 60UL * 1000UL;
+    return chargeVerdict(true, low, chgSeenOn, settled);
   }
 
   // one ADC sample moves a few points on noise; the median of five drops
@@ -5233,9 +5255,7 @@ public:
     return getBatteryVoltage();                   // fall back to the library
   }
 
-  float batteryVolts() {
-    float s[5];
-    for (int i = 0; i < 5; i++) { s[i] = rawVolts(); delay(2); }
+  static float median5(float *s) {
     for (int i = 1; i < 5; i++) {
       float k = s[i]; int j = i - 1;
       while (j >= 0 && s[j] > k) { s[j+1] = s[j]; j--; }
@@ -5244,12 +5264,40 @@ public:
     return s[2];
   }
 
+  float batteryVolts() {
+    float s[5];
+    for (int i = 0; i < 5; i++) { s[i] = rawVolts(); delay(2); }
+    return median5(s);
+  }
+
+  // A sample of the cell (raw, the median of five), or false. On the cable
+  // the ADC reads the charger's rail, and the cable can come and go during a
+  // sample, so chargeState() is asked before and after every one of the five
+  // reads: a cable seen at any point (an edge, a pulse in and out again, or a
+  // cable simply in) refuses the whole sample. Equal states at the two ends
+  // did not prove the reads between them were the cell's (Bitcoin's reviews
+  // of 15ac37e and 3a2a53c). Asking chargeState() rather than the pin keeps
+  // the plug-in history in step with what was seen.
+  bool cellVolts(float &v) {
+    float s[5];
+    for (int i = 0; i < 5; i++) {
+      if (chargeState() != CS_CELL) return false;
+      s[i] = rawVolts(); delay(2);
+    }
+    if (chargeState() != CS_CELL) return false;
+    v = median5(s);
+    return true;
+  }
+
   // the calibrated reading: what the cell would measure if the board's
   // divider matched the library's constant. Everything that reasons about
   // real lithium voltages must use this, not the raw figure.
-  float battVoltsTrue() {
+  float trueVolts(float raw) {
     float f = (battFullV > 3.0f) ? battFullV : 4.20f;
-    return batteryVolts() * (4.20f / f);
+    return raw * (4.20f / f);
+  }
+  float battVoltsTrue() {
+    return trueVolts(batteryVolts());
   }
 
   // the discharge curve, from a calibrated (true) cell voltage to 0..1
@@ -5359,8 +5407,8 @@ public:
   }
 
   float batteryPct() {
-    if (chargeState() == 2) return 1.0f;   // terminated: the guard now lives
-                                           // inside chargeState itself                         // terminated AND the cell agrees
+    if (chargeState() == CS_FULL) return 1.0f;   // the IC charged and stopped
+                                                 // (charge_state.h)
     return curvePct(battVoltsTrue());
   }
 
@@ -5375,12 +5423,25 @@ public:
         minVoltSeen = v; minVoltWake = wakeMin;
         minVoltFlags = (travelActive ? 1 : 0) | (inDocked ? 2 : 0);
       } }
-    int raw     = (int)(batteryPct() * 100.0f + 0.5f);
-    int rounded = ((raw + 2) / 5) * 5;
-    if (rounded > 100) rounded = 100;
-    if (rounded < 0)   rounded = 0;
-    int cs = chargeState();
+    // The figure on the cell comes from a sample of the cell and nothing
+    // else: cellVolts() refuses any sample during which a cable was seen, so
+    // a rail reading is never published as the cell's. Two tries; then, if
+    // the cable is in, the cable's path below (it reads no ADC), and if it
+    // is out but would not hold still, no figure this time rather than a
+    // wrong one.
+    int cs = chargeState(), rounded = 0;
     battEstimated = false;
+    if (cs == CS_CELL) {
+      float v = 0; bool ok = false;
+      for (int tries = 0; tries < 2 && !ok; tries++) ok = cellVolts(v);
+      cs = chargeState();
+      if (ok && cs == CS_CELL) {
+        int raw = (int)(curvePct(trueVolts(v)) * 100.0f + 0.5f);
+        rounded = ((raw + 2) / 5) * 5;
+        if (rounded > 100) rounded = 100;
+        if (rounded < 0)   rounded = 0;
+      } else if (cs == CS_CELL) return -1;
+    }
     if (chgFromT && !timeSane(chgFromT)) { chgFromT = 0; chgFromPct = -1; }
     if (runStartT && !timeSane(runStartT)) runStartT = 0;
     if (cs != 0 && chgFromT == 0) {
@@ -5392,7 +5453,7 @@ public:
       endRun(chgFromPct);
       Serial.printf("[chg] start at %d%%\n", chgFromPct);
     }
-    if (cs == 2) {                                     // the IC says finished
+    if (cs == CS_FULL) {                               // the IC says finished
       // Learn the rate from a real charge: only one with a decent span, so
       // the taper at the end does not dominate, and blended, so one odd
       // charge moves it half way and no further.
@@ -5408,38 +5469,53 @@ public:
                           chgFromPct, mins, r, chgRateCache);
           }
         }
-        chgLearned = true;
       }
+      // Every FULL counts, not only one the rate was learned from: a top-up
+      // after it is still full (FULL / 100% / Topping up), whatever level the
+      // charge started at (Bitcoin's review of #49 at 1734fcb: from above 60%
+      // the top-up read as CHARGING ~95).
+      chgLearned = true;
       shownBattPct = 100; return 100;
     }
-    if (cs == 1) {
-      // Charging. The ADC is on the charger rail, so anything derived from it
-      // describes the cable. Estimate instead, and say so (About shows ~).
-      // Unknown start (a new watch, a wiped log): say so rather than guess.
+    if (cs == CS_CHARGING || cs == CS_UNKNOWN) {
+      // On the cable, not known full. The ADC is on the charger rail, so
+      // anything derived from it describes the cable, and is never shown.
       // Already finished once on this plug-in: this is the IC topping the
       // cell back up after it sagged, not a charge. Still full.
       if (chgLearned) { shownBattPct = 100; return 100; }
+      // UNKNOWN: the IC has said nothing (or stopped before the cable
+      // settled), so there is nothing to estimate from. The figure is the
+      // last reading on battery, as it was when the cable went in, or -1;
+      // it does not move with time on the cable. It is not an estimate, and
+      // not now: the charging card and About label it "On battery", and the
+      // glyph holds it with no bolt (Lead, Dec 18: no animated UNKNOWN
+      // estimate). It was the CHARGING estimate below until the card.
+      // Five-percent steps, as every voltage-derived figure (the log's start
+      // is not rounded).
+      if (cs == CS_UNKNOWN) return chgFromPct < 0 ? -1 : ((chgFromPct + 2) / 5) * 5;
+      // CHARGING: estimate, and say so (About and the card show ~); the
+      // estimate never claims full (CHG_EST_CAP). Unknown start (a new
+      // watch, a wiped log): say so rather than guess.
       if (chgFromPct < 0) return -1;
       float mins = (rtcNow() - chgFromT) / 60.0f;
       if (mins < 0) mins = 0;
       int est = chgFromPct + (int)(chgRate() * mins);
       est = ((est + 2) / 5) * 5;
-      if (est > CHG_EST_CAP) est = CHG_EST_CAP;
       if (est < chgFromPct) est = chgFromPct;
+      // the cap last, so nothing raises it again: plugged in at 100% (or a
+      // start above the cap) is still ~95, an estimate, not a claim of full
+      if (est > CHG_EST_CAP) est = CHG_EST_CAP;
       battEstimated = true;
       return est;
     }
-    if (chgFromT != 0) {
-      // Off the charger: measure the cell afresh. The latch only ever steps
-      // down on the cell, so without this a charge cut short left it stuck at
-      // the level from before the cable went in. (From -1 the latch takes
-      // the best of its first few minutes, battery_latch.h: the cable is
-      // often pulled to go straight into setup, and that first reading
-      // comes after the radio.)
-      chgFromT = 0; chgFromPct = -1;
-      shownBattPct = -1;
-      runStartT = rtcNow(); runStartPct = rounded; runProf = battProfile;
-    }
+    // Off the charger, cableOut() has ended the plug-in and cleared the latch,
+    // so this reading starts afresh (the latch only ever steps down on the
+    // cell, and a charge cut short would otherwise stay at the level from
+    // before the cable went in). It is also the run's first level. From -1
+    // the latch takes the best of its first few minutes (battery_latch.h):
+    // the cable is often pulled to go straight into setup, and that first
+    // reading comes after the radio.
+    if (runStartT && runStartPct < 0) runStartPct = rounded;
     return battOnCell(shownBattPct, battWin, rounded, rtcNow() / 60);
   }
 
@@ -5459,7 +5535,7 @@ public:
     bool known = (shown >= 0);           // -1: charging with nothing to go on
     float pct = known ? shown / 100.0f : 0.0f;
     int cs = chargeState();
-    bool charging = (cs == 1);           // the bolt means charging, not plugged in
+    bool charging = (cs == CS_CHARGING); // the bolt means charging, not plugged in
 
     display.drawRect(x, y, 14, 8, fg());
     display.fillRect(x + 14, y + 2, 2, 4, fg());   // terminal nub
@@ -5540,6 +5616,53 @@ public:
   // halfway through a refresh — it can put up something it meant to say and
   // stop. The height is the one it last saw, which is the point: the chain
   // carried on without it.
+  // ON THE CABLE, DOCK CLOSED: the charging card stands in for the face body
+  // (charge_state.h has the copy and the rules). JOE draws its own full
+  // screen with no status row and never docks, so it keeps its face.
+  bool chargeCardUp() {
+    return !inDocked && dispMode != M_JOE && chargeState() != CS_CELL;
+  }
+  // DOWN on the card asks for the dock; dockedLoop() takes it as it takes a
+  // button held at plug-in. Not RTC: it lives for this wake's draw only.
+  bool dockAsked = false;
+
+  // The card, under the status row the face has already drawn. Every number
+  // on it comes from the watch's own state: the plug-in's time and start
+  // level (chgFromT, chgFromPct) and batteryPctShown(), never the rail.
+  void drawChargeCard() {
+    int cs = chargeState();
+    int pct = batteryPctShown();
+    bool est = battEstimated;
+    long usbMin = (chgFromT && timeSane(chgFromT))
+                    ? (long)((rtcNow() - chgFromT) / 60) : -1;
+    bool cold = (caseTempC != 99 && caseTempC <= 0);  // as the face's warning
+    int start = chgFromPct < 0 ? -1 : ((chgFromPct + 2) / 5) * 5;   // 5% steps
+    ChargeCard c;
+    chargeCard(c, cs, chgSeenOn, chgLearned, pct, est, start, usbMin, cold);
+    display.setTextColor(fg());
+    display.setFont(&FreeMonoBold9pt7b);           // 11 px a character
+    int y = 38;
+    for (int i = 0; i < c.nBig; i++) {
+      int w = (int)strlen(c.big[i]) * 11;
+      display.setCursor(w <= 184 ? 8 : (200 - w) / 2, y);
+      display.print(c.big[i]);
+      y += 21;
+    }
+    display.setFont(NULL);                         // 6 px, drawn from its top
+    y -= 9;
+    for (int i = 0; i < c.nSmall; i++) {
+      display.setCursor(8, y); display.print(c.small[i]);
+      y += 11;
+    }
+    if (c.wifi) { display.setCursor(8, 166); display.print(CARD_WIFI); }
+    // the dock label beside DOWN, the bottom-right button: 9 pt, where the
+    // 6 px font's [ reads as a C
+    display.setFont(&FreeMonoBold9pt7b);
+    display.setCursor(196 - (int)strlen(CARD_DOCK) * 11, 192);
+    display.print(CARD_DOCK);
+    display.setFont(NULL);
+  }
+
   void restingScreen() {
     display.setFullWindow();
     display.fillScreen(GxEPD_BLACK);
@@ -6499,10 +6622,14 @@ public:
     walletPeek = false;               // leaving the wallet ends a peek
   }
 
+  // On the charging card: DOWN is [OPEN DOCK], UP and BACK do nothing (the
+  // faces are on the charger through the dock), MENU is the menu as ever.
   void downPressed() {
+    if (chargeCardUp()) { dockAsked = true; return; }   // the redraw docks
     leaveFace(prevFace(dispMode));
   }
   void upPressed() {
+    if (chargeCardUp()) return;
     pinMode(UP_BTN_PIN, INPUT);
     if (heldFor(UP_BTN_PIN, 600)) {   // LONG UP, any face: fetch
       buzz(40, 2);                    // EVERYTHING now
@@ -8506,7 +8633,22 @@ public:
   // this run's brownout reset, until the out-of-charge check has acted on
   // it (rest_guard.h). Not RTC: every wake starts a new run.
   bool brownoutAsked = false, brownoutPending = false;
+  // DOWN's dock ask (dockAsked) lives for one draw: whichever way the draw
+  // leaves (the QR views, an event card, a rest, the wallet sweep, the dock
+  // gate at the bottom), it ends here. A stale ask outliving its draw opened
+  // the dock on a later silent replug with no new DOWN (Bitcoin's review of
+  // #49 at f7b5fe4). cableGone() ends it too.
+  // The plug-in's held-button chance (plugInNow) ends here as well: it
+  // belongs to the first draw after the cable was seen, whether or not that
+  // draw reached the dock gate. A draw that skipped it (back from the menu,
+  // where guiState is still the menu's until showWatchFace() has drawn) left
+  // the chance to a later UP or BACK in the same run (Bitcoin, 9262d41).
   void drawFaceBody() {
+    drawFaceBodyOnce();
+    dockAsked = false;
+    plugInNow = false;
+  }
+  void drawFaceBodyOnce() {
     sanitizeState();
     if (shipMode) {                     // USB in: out of the box. Anything else
       if (usbPresent()) { leaveShipMode("usb"); bootGenesis(); firstStartWifi(); }
@@ -8569,9 +8711,9 @@ public:
     // last hours with 4.1 V readings — and those are the shape of a charge,
     // not a discharge. The log exists to fit the percentage curve, and a
     // curve fitted to that is worse than no curve.
-    if ((wakeMin - vlogWake >= 60 || vlogWake == 0) && chargeState() == 0) {
+    float v = 0;                    // the median of five, of the cell only
+    if ((wakeMin - vlogWake >= 60 || vlogWake == 0) && cellVolts(v)) {
       vlogWake = wakeMin;
-      float v = batteryVolts();     // already the median of five
       vlog[vlogIdx] = (uint8_t)(v * 50.0f);
       // wrap explicitly: the index is a byte, and 256 is not a multiple of
       // the ring, so letting it overflow scrambled the order once in a while
@@ -8719,9 +8861,12 @@ public:
     // bump's sanitizeState(), then updateTempMode() on every good read).
     // If HOT ever comes back, move it into the final else, as COLD is.
     else if (tempMode == TEMP_HOT)  strcpy(tag, "HOT");   // the panel is told 25 C
-    else if (chargeState() != 0) strcpy(tag, "CHG");   // asleep on purpose, so
-                                                       // the cell gets the
-                                                       // charger's current
+    else if (chargeState() != 0)                       // asleep on purpose, so
+      strcpy(tag, chargeTag(chargeState()));           // the cell gets the
+                                                       // charger's current.
+                                                       // CHG only while the IC
+                                                       // says charging; USB
+                                                       // otherwise (charge_state.h)
     else if (!haveData) strcpy(tag, "DEMO");
     else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));
     else {
@@ -8739,7 +8884,11 @@ public:
     display.print(tag);
     if (alarmsArmed()) drawBell(188 - (int)strlen(tag) * 6 - 9, 3);
 
-    if (dispMode == M_WALT && walletView > 0) {
+    // On the cable with the dock closed, the charging card stands in for
+    // the face body (and the QR views); the status row above stays.
+    const bool card = chargeCardUp();
+
+    if (!card && dispMode == M_WALT && walletView > 0) {
       if (walletView == 2) drawLightning();
       else drawReceive();
       // FULL refresh when a QR first goes up: partial updates smear large
@@ -8776,6 +8925,8 @@ public:
 
     qrDrawnIdx = -1;                    // whatever QR was up, it is not now
 
+    if (card) drawChargeCard();
+    else {                             // the face body, to drawModeStrip()
     // FIAT MARKETS / FIAT BASKET: their own upper and lower halves; the
     // divider line and mode strip below are shared
     const bool fiatFace = (dispMode == M_FMKT || dispMode == M_FBSK);
@@ -9364,6 +9515,7 @@ public:
       display.drawFastHLine(6, 179, tx - 10, fg());
       display.drawFastHLine(tx + w + 4, 179, 194 - (tx + w + 4), fg()); }
     drawModeStrip();
+    }                                  // end the face body (not the card)
     // the theme changed since the last paint (DOWN, or AUTO at its hours):
     // a whole-panel flip, which a partial refresh only half drives
     if (!prePaint && themeDark != paintedDark) restExitFull = true;
@@ -9387,9 +9539,14 @@ public:
     // A different face (or WAL view) went up by partial: that is the redraw
     // that leaves the old one showing through. Clean once nobody is looking.
     // Small presses on the same face (UP cycling the box) leave no trace.
-    if (!prePaint && (drawnMode != dispMode || drawnView != walletView)) {
+    // The card going up or coming down swaps most of the panel: a full, as
+    // a JOE card does. drawnMode carries it as DRAWN_CARD (no new RTC state).
+    const int8_t shownMode = card ? DRAWN_CARD : dispMode;
+    if (!prePaint && drawnMode >= 0 && (drawnMode == DRAWN_CARD) != card)
+      restExitFull = true;
+    if (!prePaint && (drawnMode != shownMode || drawnView != walletView)) {
       if (drawnMode >= 0 && !restExitFull) cleanNext = true;
-      drawnMode = dispMode; drawnView = walletView;
+      drawnMode = shownMode; drawnView = walletView;
     }
     if (restExitFull && !prePaint) facePartials = 0;
     if (restExitFull && !prePaint) { // first face after a rest: full refresh,
@@ -10861,7 +11018,8 @@ public:
   #endif
     // One line a minute while plugged in, readable as a timeline: minutes
     // on the cable, the chip's status pin (0 = charging, 1 = not), the
-    // watch's verdict (1 charging, 2 full), and the estimate on the face.
+    // watch's verdict (1 charging, 2 full, 3 unknown), and the estimate on
+    // the face.
     // The voltages are the charger's rail, not the cell, while plugged in.
     int shown = batteryPctShown();
     long onMin = chgFromT ? (long)(rtcNow() - chgFromT) / 60 : -1;
@@ -12896,6 +13054,9 @@ public:
         display.setFont(&FreeMonoBold9pt7b);
         y += 10;
       } else display.printf("Batt %d%%", p);
+    } else if (cs == CS_UNKNOWN) {             // the last reading on battery,
+      if (p >= 0) display.printf("On battery %d%%", p);   // not a Batt line,
+      else        display.print("Batt  --%");    // so no ~ can creep in (Voice)
     } else if (p >= 0) display.printf(battEstimated ? "Batt ~%2d%%" : "Batt %3d%%", p);
     else        display.print("Batt  --%");   // charging, and the last
                                               // on-cell reading died with
@@ -12905,18 +13066,21 @@ public:
     // the voltage is diagnostic, not decoration: a stuck percentage means
     // either the cell is not charging or the ADC is misreading it, and only
     // the raw figure separates those two
-    // On the cable the figure is the charger's, not the cell's: say so.
     // On the cable the voltage is the charger's rail (about 3.92 V whatever
-    // the cell holds), so it says nothing. Show the charge chip's own status
-    // pin instead, raw: CHARGING (pin low) or IDLE (finished, or not charging
-    // at all: a weak port or cable). Reopen About to read it again.
+    // the cell holds), so it says nothing. Say what the charge chip says
+    // instead (charge_state.h): CHARGING, FULL (it finished a charge it was
+    // seen doing), CHECKING (it stopped before the cable settled), or FULL
+    // UNKNOWN (it has said nothing on this plug-in). "IDLE" meant all of
+    // finished, not started, a weak port and a dead line at once, so it is
+    // gone. Reopen About to read it again.
     char tc[6] = "";                   // the case temperature, on the same line
     if (caseTempC != 99) snprintf(tc, 6, " %dC", caseTempC);
     if (cs == 0) display.printf("Pwr  bat %.2fV%s", batteryVolts(), tc);   // <=18
     else {
-      pinMode(CHG_STAT_PIN, INPUT_PULLUP); delayMicroseconds(60);
-      display.print(digitalRead(CHG_STAT_PIN) == LOW ? "USB  CHARGING" : "USB  IDLE");
-      display.print(tc);
+      const char *u = chargeAboutLine(cs, chgSeenOn);
+      display.print(u);
+      // the temperature only where it still fits: FULL UNKNOWN fills the line
+      if (strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX) display.print(tc);
     }
 
     y += 18; display.setCursor(0, y);
@@ -13218,10 +13382,23 @@ public:
     // Hold any button while plugging in to force the dock anyway.
     pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
     pinMode(UP_BTN_PIN, INPUT);   pinMode(DOWN_BTN_PIN, INPUT);
-    bool force = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
-                  digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
-                  digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
-                  digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
+    // DOWN on the charging card ([OPEN DOCK]) asks the same way. A held
+    // button is "held while plugging in" only at the first dock check after
+    // the cable was first seen (plugInNow, consumed here, taken or not).
+    // Either order counts: the cable first and a button held through the
+    // draw it wakes, or a button pressed and held as the cable goes in while
+    // the watch is awake, whose draw is the first to see the cable. A press
+    // on a card already up never counts (Bitcoin's reviews of #49: any held
+    // button opened the dock at 1734fcb, and a later press in the same run
+    // did at 08f3300, after the plug-in's own check had declined).
+    chargeState();                   // first: a plug-in seen only now counts
+    bool held = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
+                 digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
+                 digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
+                 digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
+    bool force = dockAsked || (held && plugInNow);
+    dockAsked = false;
+    plugInNow = false;               // the plug-in's one chance, taken or not
     // Ask the charge IC, not the ADC.
     //
     // This gate used to read batteryPct() < 0.95, which never once fired: with
@@ -13229,10 +13406,13 @@ public:
     // about 100% from the instant the cable goes in, whatever the cell holds.
     // The rule was written for exactly this situation and was dead in it.
     //
-    // chargeState() == 2 means the charge IC has terminated AND the cell reads
-    // above 4.05 V after the cable has been in long enough to be believed.
-    // That is the only trustworthy "it is full" this watch has.
-    if (!force && chargeState() != 2) {
+    // CS_FULL means the charge IC was seen charging on this plug-in and has
+    // stopped, with the cable in long enough to believe it. That is the only
+    // trustworthy "it is full" this watch has (charge_state.h). A unit whose
+    // pin never goes LOW never gets there, so its dock opens only by hand:
+    // a button held while plugging in. Neither the rail voltage nor time on
+    // the cable opens it.
+    if (!force && chargeState() != CS_FULL) {
       Serial.printf("[dock] charge first: state %d %.2fV — sleeping so it fills\n",
                     chargeState(), batteryVolts());
       inDocked = false;
@@ -13256,7 +13436,7 @@ public:
     // Same rail problem as the gate above: batteryPct() cannot see the cell
     // while the cable is in. Terminated means full, anything else means keep
     // the radio quiet so the charge finishes sooner.
-    bool chargeSaver = (chargeState() != 2);
+    bool chargeSaver = (chargeState() != CS_FULL);
     WiFi.setSleep(chargeSaver);
     unsigned long lastChargeCheck = 0;
     { pinMode(CHG_STAT_PIN, INPUT_PULLUP);
@@ -13276,18 +13456,20 @@ public:
     bool extrasWant = false;
     uint64_t addrBaseline = 0; int baselineIdx = -1;
     int usbLow = 0;
+    bool faceNow = (drawnMode == DRAWN_CARD);   // the card is on the glass:
+                                                // the face goes up at once
     while (usbLow < 6) {          // exit only after ~6 consecutive low
       if (digitalRead(USB_DET_PIN) == 1) usbLow = 0;   // reads (~300ms):
       else usbLow++;              // chargers glitch; one bounced sample
                                   // must not strand the watch asleep
                                   // on the charger
-      bool redraw = false;
+      bool redraw = faceNow; faceNow = false;
 
       // recheck the cell once a minute: as soon as it is near full, drop
       // modem sleep and give back the realtime dock
       if (millis() - lastChargeCheck > 60000) {
         lastChargeCheck = millis();
-        bool want = (chargeState() != 2);
+        bool want = (chargeState() != CS_FULL);
         if (want != chargeSaver) {
           chargeSaver = want;
           WiFi.setSleep(chargeSaver);
@@ -13551,6 +13733,8 @@ public:
     Serial.println("[dock] exit (usb removed)");
     WiFi.mode(WIFI_OFF); btStop();
     inDocked = false;
+    cableGone();                     // seen to go: the plug-in ends here, not
+                                     // at whatever sample comes next
   }
 #endif
 
@@ -13561,6 +13745,7 @@ public:
   // the last time a gesture was written out five times it only worked in one
   // of them. Returns true if the press was consumed by coming home.
   bool backPressed() {
+    if (chargeCardUp()) return false;  // the charging card: nothing to cycle
     if (travelActive && heldFor(BACK_BTN_PIN, 600)) {
       travelActive = false;
       buzz(40, 2);
