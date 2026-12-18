@@ -8388,7 +8388,8 @@ public:
     drawDepth++;
     drawFaceBody();
     drawDepth--;
-    if (drawDepth == 0) diagMark(DG_DRAWN);   // TEST IMAGE ONLY (boot_diag.h)
+    if (drawDepth == 0) diagMark(DG_BODY);    // TEST IMAGE ONLY (boot_diag.h):
+                                              // the closing refresh is still to come
     esp_sleep_wakeup_cause_t why = esp_sleep_get_wakeup_cause();
     if (libTick && !prePaint &&
         (why == ESP_SLEEP_WAKEUP_TIMER || why == ESP_SLEEP_WAKEUP_EXT0)) {
@@ -8399,6 +8400,7 @@ public:
       fullArmed = false; menuOnGlass = false;
       if (full) displayFull();
       else if (!justFull) partialSync();   // a rest face may have gone full
+      diagMark(DG_SENT);                   // TEST IMAGE ONLY (boot_diag.h)
       Serial.flush();
       deepSleep();
     }
@@ -10728,6 +10730,11 @@ public:
     Preferences p;
     p.begin("bwdiag", false);              // its own namespace: no setting moves
     if (p.getBytesLength("ring") == sizeof g) p.getBytes("ring", &g, sizeof g);
+    if (!diagWorthWriting(g, b)) {         // a long run of marker-less boots
+      p.end();
+      Serial.println("[diag] not written: the ring already holds a run of boots without a marker");
+      return;
+    }
     diagAppend(g, (uint8_t)r, b.prev, v, b.run);
     p.putBytes("ring", &g, sizeof g);      // a failed write is lost, no retry
     p.end();

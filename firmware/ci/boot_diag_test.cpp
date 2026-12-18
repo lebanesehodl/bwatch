@@ -85,6 +85,48 @@ static void wake() {
   check(order, "wake: the run counts each boot, and stops at 255");
 }
 
+// 300 true boots and no deep-sleep wake, as Bitcoin characterized a2bf33f:
+// how many lines does diagBoot() add, ring bound included?
+static int loopWrites(int mode) {
+  DiagRing g; memset(&g, 0, sizeof g);
+  uint32_t marker = diagWord(DG_WIFI_IN, 0);
+  int writes = 0;
+  for (int i = 0; i < 300; i++) {
+    uint8_t r = mode == 1 ? R_POWERON : R_BROWNOUT;
+    DiagBoot b = diagOnWake(mode == 2 ? 0u : marker, r);
+    if (diagWorthWriting(g, b)) { diagAppend(g, r, b.prev, 3.4f, b.run); writes++; }
+    marker = diagWord(DG_WIFI_IN, diagRunOf(b.word));
+  }
+  return writes;
+}
+
+static void budget() {
+  int a = loopWrites(0), p = loopWrites(1), l = loopWrites(2);
+  char what[120];
+  snprintf(what, sizeof what, "budget: 300 boots, marker kept: %d lines (want 13)", a);
+  check(a == 13, what);
+  snprintf(what, sizeof what, "budget: 300 power-ons: %d lines (want %d, the ring's bound)", p, DIAG_FIRST);
+  check(p == DIAG_FIRST, what);
+  snprintf(what, sizeof what, "budget: 300 brownouts, marker lost each time: %d lines (want %d)", l, DIAG_FIRST);
+  check(l == DIAG_FIRST, what);
+  // a trusted line ends a marker-less streak, and the next marker-less boot writes again
+  DiagRing g; memset(&g, 0, sizeof g);
+  for (int i = 0; i < 20; i++) {
+    DiagBoot b = diagOnWake(0, R_POWERON);
+    if (diagWorthWriting(g, b)) diagAppend(g, R_POWERON, b.prev, 4.0f, b.run);
+  }
+  uint32_t before = g.count;
+  DiagBoot t = diagOnWake(diagWord(DG_WIFI_IN, 0), R_BROWNOUT);
+  check(diagWorthWriting(g, t), "budget: a brownout with its marker is written after a marker-less streak");
+  diagAppend(g, R_BROWNOUT, t.prev, 3.4f, t.run);
+  DiagBoot p2 = diagOnWake(0, R_POWERON);
+  check(diagWorthWriting(g, p2) && before == DIAG_FIRST,
+        "budget: and the next power-on is written again");
+  // a deep-sleep wake still writes nothing at all
+  DiagBoot d = diagOnWake(diagWord(DG_SENT, 0), R_DEEPSLEEP);
+  check(!diagWorthWriting(g, d), "budget: a deep-sleep wake writes nothing");
+}
+
 static void names() {
   check(!strcmp(diagStageName(DG_WIFI_IN), "WIFI>"), "names: WIFI>");
   check(!strcmp(diagStageName(DG_NONE), "-"), "names: none");
@@ -178,11 +220,22 @@ static void callSites(const char *ino) {
         "source: syncStep() still draws only while the sync screen is on");
   check(s.find("bool fok = fetchAll();\n      diagMark(DG_FETCHED);") != std::string::npos,
         "source: FETCHED is marked when fetchAll() returns");
-  check(s.find("if (drawDepth == 0) diagMark(DG_DRAWN);") != std::string::npos,
-        "source: DRAWN is marked when the outermost draw finishes");
+  check(s.find("if (drawDepth == 0) diagMark(DG_BODY);") != std::string::npos,
+        "source: BODY is marked when the outermost face body returns");
+  // SENT only after the minute wake's closing refresh, right before sleep
+  std::string dwf = body(s, "void drawWatchFace() override {");
+  size_t body1 = dwf.find("diagMark(DG_BODY);"), cf = dwf.find("else if (!justFull) partialSync();"),
+         sent = dwf.find("diagMark(DG_SENT);"), sl = dwf.find("deepSleep();");
+  check(body1 != std::string::npos && cf != std::string::npos && sent != std::string::npos &&
+        sl != std::string::npos && body1 < cf && cf < sent && sent < sl,
+        "source: SENT comes after the closing refresh and before sleep, BODY before both");
+  check(s.find("DG_DRAWN") == std::string::npos, "source: no DRAWN marker is left");
   int marks = 0;
   for (size_t p = s.find("diagStage = "); p != std::string::npos; p = s.find("diagStage = ", p + 1)) marks++;
   check(marks == 2, "source: only diagMark() and diagBoot() write the marker");
+  check(db.find("if (!diagWorthWriting(g, b)) {") != std::string::npos &&
+        db.find("if (!diagWorthWriting(g, b)) {") < db.find("diagAppend("),
+        "source: the ring's own bound is asked before a line is added");
   // what the diagnostics may not record or show
   std::string d = db + body(s, "void diagScreen() {");
   const char *banned[] = { "SSID", "BSSID", "psk", "wifiPass", "wifiSsid", "zpub",
@@ -195,6 +248,7 @@ static void callSites(const char *ino) {
 int main(int argc, char **argv) {
   marker();
   wake();
+  budget();
   names();
   ring();
   if (argc > 1) callSites(argv[1]);

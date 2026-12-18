@@ -21,8 +21,12 @@
 //
 // Flash writes are bounded: a run of true boots writes its first
 // DIAG_FIRST lines, then only at the 16th, 32nd, 64th, 128th and 255th boot,
-// at most 13 a run, and the ring keeps DIAG_N. A write that fails is simply
-// lost; nothing waits on it.
+// at most 13 a run, and the ring keeps DIAG_N. That count lives in the
+// marker, so it holds only while the marker survives; a boot without one
+// (a power-on, or a marker lost) is bounded by the ring instead: once its
+// newest DIAG_FIRST lines are all marker-less, another marker-less boot is
+// not written (diagWorthWriting). A trusted line ends that streak. Nothing
+// here costs a write of its own. A write that fails is simply lost.
 //
 // Plain C++ with no Arduino in it, so firmware/ci/build.sh can test it on
 // the build machine (firmware/ci/boot_diag_test.cpp).
@@ -31,7 +35,7 @@
 #include <string.h>
 
 #define DIAG_MAGIC   0xD1A00000u   // bits 31-20
-#define DIAG_VERSION 1u            // bits 19-16
+#define DIAG_VERSION 2u            // bits 19-16 (2: BODY and SENT)
 #define DIAG_N       14            // boots kept
 #define DIAG_FIRST   8             // lines a run of true boots writes first
 
@@ -44,7 +48,13 @@ enum { DG_NONE = 0,      // no marker: power-on, unknown, or not valid
        DG_SYNC_SHOWN,    // fetchAll() drew the joined network on the sync
                          // screen (a refresh with the radio up)
        DG_FETCHED,       // fetchAll() returned
-       DG_DRAWN,         // the outermost face draw finished
+       DG_BODY,          // the outermost face body is drawn into the buffer;
+                         // its closing refresh has not been sent yet
+       DG_SENT,          // a minute wake's closing refresh went out, and the
+                         // watch is going to sleep. (Where the library sends
+                         // the closing refresh itself, after a reset or a
+                         // press, that refresh is not marked: BODY is the
+                         // last marker before it.)
        DG_N };
 
 // esp_reset_reason_t as ESP-IDF v4.4.7 numbers it (core 2.0.17,
@@ -83,7 +93,7 @@ static inline DiagBoot diagOnWake(uint32_t old, uint8_t reason) {
 
 static inline const char *diagStageName(uint8_t s) {
   static const char *N[DG_N] = { "-", "WAKE", "WIFI>", "WIFI ok", "WIFI no",
-                                 "SYNC", "FETCHED", "DRAWN" };
+                                 "SYNC", "FETCHED", "BODY", "SENT" };
   return s < DG_N ? N[s] : "?";
 }
 
@@ -124,4 +134,16 @@ static inline bool diagNewest(const DiagRing &g, int k, const uint8_t **out) {
   if (k < 0 || (uint32_t)k >= have || g.next >= DIAG_N) return false;
   *out = g.e[(g.next + DIAG_N - 1 - k) % DIAG_N];
   return true;
+}
+
+// The ring's own bound for boots the marker cannot count (see above): false
+// when this boot has no marker and the newest DIAG_FIRST lines had none
+// either. Otherwise what diagOnWake() decided.
+static inline bool diagWorthWriting(const DiagRing &g, const DiagBoot &b) {
+  if (!b.write) return false;
+  if (b.prev != DG_NONE) return true;
+  const uint8_t *e;
+  for (int k = 0; k < DIAG_FIRST; k++)
+    if (!diagNewest(g, k, &e) || e[1] != DG_NONE) return true;
+  return false;
 }
