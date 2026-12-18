@@ -50,13 +50,31 @@ if CARD:
     names += ["  bool chargeCardUp() {", "  void drawChargeCard() {"]
 if "  void drawFaceBodyOnce() {" in src:      # the one-draw wrapper round the face
     names.append("  void drawFaceBody() {")
+    # and the menu's way back to it: menuBack(), showFaceFull() and the
+    # sketch's drawWatchFace(), unchanged (Bitcoin's 9262d41 path)
+    names += ["  bool menuBack() {", "  void showFaceFull() {", "  void drawWatchFace() override {"]
     CARD_WRAP = True
 else:
     CARD_WRAP = False
 names += ["  void downPressed() {", "  void upPressed() {"]
-methods = "\n".join(extract(n) for n in names)
+methods = "\n".join(extract(n) for n in names).replace("  void drawWatchFace() override {", "  void drawWatchFace() {")
 if CARD_WRAP:
-    methods = "#define HAVE_DRAW_WRAP 1\n" + methods
+    # the face's real tail: its dock gate, as drawFaceBodyOnce() ends
+    _f = src.index("  void drawFaceBodyOnce() {")
+    _g = src.index("    #ifdef ARDUINO_ESP32S3_DEV\n    // on USB power, hand over to the realtime docked loop.", _f)
+    _h = src.index("\n  }\n", _g)
+    _tail = src[_g:_h].replace("dockedLoop();", "dockEntry();")
+    methods = ("#define HAVE_DRAW_WRAP 1\n" + methods +
+               "\n  // Watchy 1.4.15's own showWatchFace() (Watchy.cpp:665): the face is\n"
+               "  // drawn first, and guiState says so only after\n"
+               "  void showWatchFace(bool partialRefresh) {\n    display.setFullWindow();\n"
+               "    display.epd2.asyncPowerOn();\n    drawWatchFace();\n"
+               "    display.display(partialRefresh);\n    guiState = WATCHFACE_STATE;\n  }\n" +
+               "\n  // the face, stubbed round its wrapper, with its own dock-gate tail\n"
+               "  void drawFaceBodyOnce() {\n    chargeState();               // the face asks first, as its guard does\n"
+               "    if (drawExit != 1) return;   // 0: it leaves early (a QR view, an event)\n" + _tail + "\n  }\n")
+else:
+    methods += "\n  void drawFaceBodyOnce() { chargeState(); if (drawExit == 1) dockEntry(); }\n"
 if CARD:
     methods = "#define HAVE_CARD 1\n" + methods
 # the dock's entry, unchanged, up to its loop: who may open it
@@ -134,14 +152,17 @@ int digitalRead(int pin) {
   if (pin >= 1 && pin <= 4) return heldButton ? BTN_ACTIVE : !BTN_ACTIVE;
   return HIGH;
 }
-struct SerialT { int printf(const char*, ...) { return 0; } void println(const char*) {} void begin(int) {} } Serial;
+struct SerialT { int printf(const char*, ...) { return 0; } void println(const char*) {} void begin(int) {} void flush() {} } Serial;
 #define WIFI_OFF 0
 struct WiFiT { int sleeps = 0; bool lastSleep = false; void mode(int) {} void setSleep(bool b) { sleeps++; lastSleep = b; } } WiFi;
 void btStop() {}
 // the panel, as the card draws it: every string, in order
 struct GFXfont { int unused; };
 GFXfont FreeMonoBold9pt7b;          // (not static: unused on a sketch with no card)
+struct Epd2T { void asyncPowerOn() {} };
 struct DisplayT {
+  Epd2T epd2;
+  void setFullWindow() {} void display(bool) {}
   std::vector<std::string> printed; int x = 0, y = 0;
   void setTextColor(int) {} void setFont(const GFXfont *) {}
   void setCursor(int cx, int cy) { x = cx; y = cy; }
@@ -149,6 +170,19 @@ struct DisplayT {
 } display;
 static int8_t caseTempC = 99;
 static int dispMode = 0;
+// the GUI: the face, the menu, an app (Watchy's states)
+#define WATCHFACE_STATE 0
+#define MAIN_MENU_STATE 1
+#define ARDUINO_ESP32S3_DEV 1
+static int guiState = WATCHFACE_STATE;
+static int8_t menuLevel = 0; static int menuIndex = 0;
+namespace EpdFull { template <typename T> void diag(T &) {} }
+typedef int esp_sleep_wakeup_cause_t;
+#define ESP_SLEEP_WAKEUP_EXT0 2
+#define ESP_SLEEP_WAKEUP_EXT1 3
+#define ESP_SLEEP_WAKEUP_TIMER 4
+static esp_sleep_wakeup_cause_t wakeCause = ESP_SLEEP_WAKEUP_EXT1;   // a press
+esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return wakeCause; }
 static float learnedRate = -1;
 struct Preferences {
   bool begin(const char*, bool) { return true; } void end() {}
@@ -179,7 +213,13 @@ struct W {
   // the face draw, stubbed round its wrapper: 0 leaves early (a QR view, an
   // event), 1 reaches the bottom and its dock gate
   int drawExit = 0;
-  void drawFaceBodyOnce() { chargeState(); if (drawExit == 1) dockEntry(); }   // the face asks first, as its guard does
+  // the panel side of a face draw (stubs round the sketch's drawWatchFace())
+  bool justFull = false, paintedAtStart = false, paintedDark = false, ownShow = false, inVigil = false,
+       prePaint = false, fullArmed = false, menuOnGlass = false, callerFull = false;
+  int drawDepth = 0;
+  void displayFull() {} void partialSync() {} void deepSleep() {} void panelOff() {}
+  void myShowMenu(int, bool) {} int levelPos() { return 0; }
+
   int leftTo = -1, radioStarts = 0;
   uint32_t lastWalletMin = 0;
   int fg() { return 1; }
@@ -226,6 +266,7 @@ static void reset(float bfv) {
   flipBeforeAt = -1; railReads = 0;
   pinFlipAt = -1; pinFlipAt2 = -1; pinFlipAt3 = -1; pinFlipAt4 = -1; usbPinReads = 0;
   heldButton = false; caseTempC = 99; dispMode = 0; WiFi = WiFiT(); display.printed.clear();
+  guiState = WATCHFACE_STATE; menuLevel = 0; menuIndex = 0; wakeCause = ESP_SLEEP_WAKEUP_EXT1;
   w = W();
 }
 // one wake: what the face would draw (the glyph and the number both read here)
@@ -864,6 +905,7 @@ static void cardPath(float bfv) {
   snprintf(what, sizeof what, "card (battFullV %.2f): DOWN's ask has no one-draw lifetime", bfv);
   check(false, what);
 #endif
+#ifdef HAVE_DRAW_WRAP
   // Bitcoin's 08f3300 case: the plug-in's own draw reaches the dock check
   // with no button (declined), then, in the same run, UP or BACK held
   // through a press's redraw: the plug-in's chance is spent, no dock
@@ -895,6 +937,45 @@ static void cardPath(float bfv) {
              which ? "BACK (any button)" : "UP");
     check(spent && !w.inDocked && w.radioStarts == 0, what);
   }
+  // ... and through the menu's own way back, unchanged: menuBack(),
+  // showFaceFull(), the sketch's drawWatchFace(), the wrapper and the face's
+  // real dock gate, with Watchy's showWatchFace() setting guiState after it
+  // draws. The cable first seen in that draw; then UP or BACK held later in
+  // the run (A and Bitcoin, 9262d41)
+  for (int which = 0; which < 2; which++) {
+    reset(bfv); cellV = 3.80f; wake();
+    { W next; w = next; }
+    w.pressRun = true; dispMode = 5; usbIn = true;
+    guiState = MAIN_MENU_STATE; menuLevel = 0; w.drawExit = 1;
+    if (!w.menuBack()) w.showFaceFull();          // BACK on the main menu: the face
+    bool backOnFace = (guiState == WATCHFACE_STATE) && !w.inDocked;
+    heldButton = true;
+    if (which == 0) w.upPressed();
+    w.showWatchFace(true);                        // the press's redraw, now on the face
+    snprintf(what, sizeof what, "card (battFullV %.2f): back from the menu onto the card, then %s held in the run: no dock", bfv,
+             which ? "BACK (any button)" : "UP");
+    check(backOnFace && !w.inDocked && w.radioStarts == 0, what);
+  }
+  // the positives through the same real path: held while the cable wakes
+  // it (EXT0), held as the cable goes in on a press's run, and DOWN
+  {
+    reset(bfv); cellV = 3.80f; wake();
+    { W next; w = next; }
+    wakeCause = ESP_SLEEP_WAKEUP_EXT0; usbIn = true; heldButton = true; w.drawExit = 1;
+    w.showWatchFace(true);
+    bool cableWake = w.inDocked;
+    reset(bfv); cellV = 3.80f; wake();
+    { W next; w = next; }
+    w.pressRun = true; dispMode = 5; usbIn = true; heldButton = true; w.drawExit = 1;
+    w.upPressed(); w.showWatchFace(true);
+    bool buttonFirst = w.inDocked;
+    reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+    { W next; w = next; }
+    w.pressRun = true; dispMode = 5; w.drawExit = 1;
+    w.downPressed(); w.showWatchFace(true);
+    snprintf(what, sizeof what, "card (battFullV %.2f): through showWatchFace(): held at the cable's wake docks, held as the cable goes in docks, DOWN docks", bfv);
+    check(cableWake && buttonFirst && w.inDocked, what);
+  }
   // the other order: the watch awake from a press, a button pressed and
   // held as the cable goes in, its draw the first to see the cable: that is
   // held while plugging in, and docks (once)
@@ -924,6 +1005,10 @@ static void cardPath(float bfv) {
   snprintf(what, sizeof what, "card (battFullV %.2f): held while the cable wakes it docks (and spends the chance); DOWN in a press's run docks", bfv);
   check(heldDocks && w.inDocked, what);
 
+#else
+  snprintf(what, sizeof what, "card (battFullV %.2f): no one-draw wrapper: the plug-in chance has no draw to end with", bfv);
+  check(false, what);
+#endif
   // a FULL with an unknown start: the top-up is still FULL
   reset(bfv);
   usbIn = true; statLow = true; wake(); minutes(12); wake();
