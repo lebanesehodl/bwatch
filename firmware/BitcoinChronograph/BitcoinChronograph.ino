@@ -5078,9 +5078,7 @@ public:
     return getBatteryVoltage();                   // fall back to the library
   }
 
-  float batteryVolts() {
-    float s[5];
-    for (int i = 0; i < 5; i++) { s[i] = rawVolts(); delay(2); }
+  static float median5(float *s) {
     for (int i = 1; i < 5; i++) {
       float k = s[i]; int j = i - 1;
       while (j >= 0 && s[j] > k) { s[j+1] = s[j]; j--; }
@@ -5089,22 +5087,40 @@ public:
     return s[2];
   }
 
-  // A sample of the cell, or false. The state is read on both sides of it:
-  // the cable can arrive or leave during the sample, and then it is the
-  // charger's rail, not the cell (the race Bitcoin found in batteryPctShown()
-  // on 15ac37e; the hourly log had it too, with the state read only before).
+  float batteryVolts() {
+    float s[5];
+    for (int i = 0; i < 5; i++) { s[i] = rawVolts(); delay(2); }
+    return median5(s);
+  }
+
+  // A sample of the cell (raw, the median of five), or false. On the cable
+  // the ADC reads the charger's rail, and the cable can come and go during a
+  // sample, so chargeState() is asked before and after every one of the five
+  // reads: a cable seen at any point (an edge, a pulse in and out again, or a
+  // cable simply in) refuses the whole sample. Equal states at the two ends
+  // did not prove the reads between them were the cell's (Bitcoin's reviews
+  // of 15ac37e and 3a2a53c). Asking chargeState() rather than the pin keeps
+  // the plug-in history in step with what was seen.
   bool cellVolts(float &v) {
+    float s[5];
+    for (int i = 0; i < 5; i++) {
+      if (chargeState() != CS_CELL) return false;
+      s[i] = rawVolts(); delay(2);
+    }
     if (chargeState() != CS_CELL) return false;
-    v = batteryVolts();
-    return chargeState() == CS_CELL;
+    v = median5(s);
+    return true;
   }
 
   // the calibrated reading: what the cell would measure if the board's
   // divider matched the library's constant. Everything that reasons about
   // real lithium voltages must use this, not the raw figure.
-  float battVoltsTrue() {
+  float trueVolts(float raw) {
     float f = (battFullV > 3.0f) ? battFullV : 4.20f;
-    return batteryVolts() * (4.20f / f);
+    return raw * (4.20f / f);
+  }
+  float battVoltsTrue() {
+    return trueVolts(batteryVolts());
   }
 
   // the discharge curve, from a calibrated (true) cell voltage to 0..1
@@ -5230,25 +5246,25 @@ public:
         minVoltSeen = v; minVoltWake = wakeMin;
         minVoltFlags = (travelActive ? 1 : 0) | (inDocked ? 2 : 0);
       } }
-    // The cable can come or go between the sample and the state that says
-    // what was sampled, and a rail sample must never be published as the
-    // cell's (Bitcoin's review of 15ac37e). So the state is read on both
-    // sides of the sample, and the sample is kept only if both agree on
-    // cable or cell. One retry, then no figure this time rather than a
+    // The figure on the cell comes from a sample of the cell and nothing
+    // else: cellVolts() refuses any sample during which a cable was seen, so
+    // a rail reading is never published as the cell's. Two tries; then, if
+    // the cable is in, the cable's path below (it reads no ADC), and if it
+    // is out but would not hold still, no figure this time rather than a
     // wrong one.
-    int cs = -1, rounded = 0;
-    for (int tries = 0; tries < 2 && cs < 0; tries++) {
-      int before = chargeState();
-      int raw    = (int)(batteryPct() * 100.0f + 0.5f);
-      int after  = chargeState();
-      if ((before == CS_CELL) != (after == CS_CELL)) continue;
-      rounded = ((raw + 2) / 5) * 5;
-      if (rounded > 100) rounded = 100;
-      if (rounded < 0)   rounded = 0;
-      cs = after;
-    }
+    int cs = chargeState(), rounded = 0;
     battEstimated = false;
-    if (cs < 0) return -1;
+    if (cs == CS_CELL) {
+      float v = 0; bool ok = false;
+      for (int tries = 0; tries < 2 && !ok; tries++) ok = cellVolts(v);
+      cs = chargeState();
+      if (ok && cs == CS_CELL) {
+        int raw = (int)(curvePct(trueVolts(v)) * 100.0f + 0.5f);
+        rounded = ((raw + 2) / 5) * 5;
+        if (rounded > 100) rounded = 100;
+        if (rounded < 0)   rounded = 0;
+      } else if (cs == CS_CELL) return -1;
+    }
     if (chgFromT && !timeSane(chgFromT)) { chgFromT = 0; chgFromPct = -1; }
     if (runStartT && !timeSane(runStartT)) runStartT = 0;
     if (cs != 0 && chgFromT == 0) {

@@ -39,6 +39,9 @@ if "  void cableOut() {" in src:          # the fix's one place that ends a plug
     names.append("  void cableOut() {")
 if "  bool cellVolts(float &v) {" in src:   # a sample of the cell, or none
     names.append("  bool cellVolts(float &v) {")
+for n in ("  static float median5(float *s) {", "  float trueVolts(float raw) {"):
+    if n in src:
+        names.append(n)
 if "  void cableGone() {" in src:            # every observed disconnect
     names.append("  void cableGone() {")
 methods = "\n".join(extract(n) for n in names)
@@ -83,14 +86,21 @@ static float railV = 3.92f;          // what the ADC reads on the cable, raw
 // the cable moving during a reading: after ADC read number flipAt (counted
 // from when flipAt is set), the cable goes in or out (Bitcoin's 15ac37e case)
 static int flipAt = -1, flipAt2 = -1, adcReads = 0;
+static int flipBeforeAt = -1, railReads = 0;   // a flip just before read N; reads taken on the rail
 static unsigned long nowMs = 0;      // millis() since this boot
 static uint32_t nowS = 1797580800;   // the RTC, unix seconds
 unsigned long millis() { return nowMs; }
 void delay(unsigned long) {}
 void delayMicroseconds(unsigned) {}
 void pinMode(int, int) {}
+static int pinFlipAt = -1, pinFlipAt2 = -1, pinFlipAt3 = -1, pinFlipAt4 = -1, usbPinReads = 0;
 int digitalRead(int pin) {
-  if (pin == USB_DET_PIN) return usbIn ? 1 : 0;
+  if (pin == USB_DET_PIN) {
+    ++usbPinReads;
+    if (usbPinReads == pinFlipAt || usbPinReads == pinFlipAt2 ||
+        usbPinReads == pinFlipAt3 || usbPinReads == pinFlipAt4) usbIn = !usbIn;
+    return usbIn ? 1 : 0;
+  }
   if (pin == CHG_STAT_PIN) return statLow ? LOW : HIGH;
   return HIGH;
 }
@@ -124,8 +134,10 @@ struct W {
   float chgRateCache = -1.0f;
   uint32_t rtcNow() { return nowS; }
   float rawVolts() {
-    float v = usbIn ? railV : cellV;
     ++adcReads;
+    if (adcReads == flipBeforeAt) { usbIn = !usbIn; flipBeforeAt = -1; }   // this read is the new state's
+    float v = usbIn ? railV : cellV;
+    if (usbIn) railReads++;
     if (adcReads == flipAt) { usbIn = !usbIn; flipAt = -1; }
     if (adcReads == flipAt2) { usbIn = !usbIn; flipAt2 = -1; }
     return v;
@@ -150,6 +162,8 @@ static void reset(float bfv) {
 #endif
   battFullV = bfv; wakeMin = 0; nowMs = 0; learnedRate = -1;
   usbIn = false; statLow = false; flipAt = -1; flipAt2 = -1; adcReads = 0;
+  flipBeforeAt = -1; railReads = 0;
+  pinFlipAt = -1; pinFlipAt2 = -1; pinFlipAt3 = -1; pinFlipAt4 = -1; usbPinReads = 0;
   w = W();
 }
 // one wake: what the face would draw (the glyph and the number both read here)
@@ -423,18 +437,95 @@ static void cableMidReading(float bfv) {
   check(badIn == 0, what);
   snprintf(what, sizeof what, "cable moving once mid-reading (battFullV %.2f): the retry still gives a figure (%d blank)", bfv, blanks);
   check(blanks == 0, what);
-  // out during the first reading and back in during the retry: no figure
-  // this time, not a guess (reads 1-5 are the low-water mark's, then five a try)
+  // the cable out at the Nth read of the detect pin, from an hour on a silent
+  // IC (Bitcoin's 15ac37e model, indexed by pin reads): a plain figure is the
+  // cell's, and the wake after is the cell's measured figure
+  { int bad = 0, staleNext = 0;
+    for (int k = 1; k <= 16; k++) {
+      reset(bfv); cellV = 3.62f;
+      vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;
+      wake(); usbIn = true; minutes(60); wake();
+      usbPinReads = 0; pinFlipAt = k;
+      Seen o = wake();
+      pinFlipAt = -1; usbIn = false;             // out by now, whichever read saw it
+      Seen n = wake();
+      if (o.pct >= 0 && !o.est && o.pct != cellPct) bad++;
+      if (!(n.cs == 0 && !n.est && n.pct == cellPct)) staleNext++;
+    }
+    snprintf(what, sizeof what, "cable out at each pin read (battFullV %.2f): no rail figure (%d), the next wake measured (%d not)",
+             bfv, bad, staleNext);
+    check(bad == 0 && staleNext == 0, what); }
+  // a pulse during the first try and another during the retry, the cable out
+  // at the end: no figure this time, then the cell's own once it holds still
+  // (pin reads: 1 the state, 2-7 the first try's checks; pulses at 2-3, 4-5)
   reset(bfv); cellV = 3.62f;
-  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;
-  wake(); usbIn = true; minutes(60); wake();
-  adcReads = 0; flipAt = 8; flipAt2 = 13;
+  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;   // an estimate would have a start
+  wake();
+  usbPinReads = 0; pinFlipAt = 2; pinFlipAt2 = 3; pinFlipAt3 = 4; pinFlipAt4 = 5;
   Seen t = wake();
+  pinFlipAt = pinFlipAt2 = pinFlipAt3 = pinFlipAt4 = -1;
   Seen n = wake();
-  std::printf("  [battFullV %.2f] out and back in across both tries: %s%d%%, then %s%d%%\n", bfv,
+  std::printf("  [battFullV %.2f] a pulse in each try: %s%d%%, then %s%d%%\n", bfv,
               t.est ? "~" : "", t.pct, n.est ? "~" : "", n.pct);
-  snprintf(what, sizeof what, "cable out and in again (battFullV %.2f): no figure this time (%d%%), then the estimate", bfv, t.pct);
-  check(t.pct == -1 && !t.est && n.cs != 0 && n.est, what);
+  snprintf(what, sizeof what, "pulse in each try (battFullV %.2f): no figure this time (%d%%), then the cell's measured", bfv, t.pct);
+  check(t.pct == -1 && !t.est && n.cs == 0 && !n.est && n.pct == cellPct, what);
+  // CELL -> USB -> CELL inside one reading, both ends on the cell (Bitcoin's
+  // review of 3a2a53c): every pair of ADC reads, and every pair of reads of
+  // the detect pin. Never a plain figure but the cell's.
+  int pulseWrong = 0, pulseFirstA = -1, pulseFirstB = -1, pulses = 0;
+  for (int mode = 0; mode < 2; mode++)
+    for (int a = 1; a <= 16; a++)
+      for (int b = a + 1; b <= 17; b++) {
+        reset(bfv); cellV = 3.62f;
+        wake();
+        if (mode == 0) { adcReads = 0; flipAt = a; flipAt2 = b; }
+        else           { usbPinReads = 0; pinFlipAt = a; pinFlipAt2 = b; }
+        Seen q = wake();
+        flipAt = flipAt2 = pinFlipAt = pinFlipAt2 = -1; usbIn = false;
+        pulses++;
+        if (q.pct >= 0 && !q.est && q.pct != cellPct) {
+          pulseWrong++; if (pulseFirstA < 0) { pulseFirstA = a; pulseFirstB = b; }
+        }
+      }
+  std::printf("  [battFullV %.2f] cable in and out inside one reading: %d pulses, %d wrong\n", bfv, pulses, pulseWrong);
+  snprintf(what, sizeof what, "pulse mid-reading (battFullV %.2f): never a rail figure as the cell's (%d wrong, first %d-%d)",
+           bfv, pulseWrong, pulseFirstA, pulseFirstB);
+  check(pulseWrong == 0, what);
+  // a cable in and out at each point: the cell's figure or none, never more
+  // than two tries (the pin is read a bounded number of times)
+  { int ok = 0, maxReads = 0;
+    for (int a = 1; a <= 40; a += 2) {
+      reset(bfv); cellV = 3.62f; wake();
+      usbPinReads = 0; pinFlipAt = a; pinFlipAt2 = a + 1;
+      w.batteryPctShown();
+      int reads = usbPinReads;
+      Seen q = wake();
+      pinFlipAt = pinFlipAt2 = -1; usbIn = false;
+      if (reads > maxReads) maxReads = reads;
+      if (q.pct == -1 || q.pct == cellPct) ok++;
+    }
+    snprintf(what, sizeof what, "pulse mid-reading (battFullV %.2f): the cell's figure or none at every point, %d pin reads at most",
+             bfv, maxReads);
+    check(ok == 20 && maxReads <= 14, what); }
+#ifdef HAVE_CELLVOLTS
+  // cellVolts() itself under every pulse: the cell's median, or none
+  { int bad = 0;
+    for (int mode = 0; mode < 3; mode++)
+      for (int a = 1; a <= 7; a++)
+        for (int b = a + 1; b <= 8; b++) {
+          reset(bfv); cellV = 3.62f;
+          if (mode == 0)      { adcReads = 0; flipAt = a; flipAt2 = b; }
+          else if (mode == 1) { usbPinReads = 0; pinFlipAt = a; pinFlipAt2 = b; }
+          else                { adcReads = 0; flipBeforeAt = a; flipAt = b > a ? b : a; }
+          railReads = 0;
+          float v = 0; bool okv = w.cellVolts(v);
+          flipAt = flipAt2 = pinFlipAt = pinFlipAt2 = flipBeforeAt = -1; usbIn = false;
+          // the cell's median, and no read of the rail anywhere inside it
+          if (okv && (v != cellV || railReads > 0)) bad++;
+        }
+    snprintf(what, sizeof what, "pulse (battFullV %.2f): cellVolts() never returns a rail median (%d wrong)", bfv, bad);
+    check(bad == 0, what); }
+#endif
 #ifdef HAVE_CELLVOLTS
   // the hourly log's sample: the cell's, or none
   int wrong = 0;
