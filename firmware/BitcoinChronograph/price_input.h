@@ -3,9 +3,10 @@
 // is kept. No Arduino in it, so firmware/ci/build.sh tests it on the build
 // machine (firmware/ci/price_input_test.cpp) with the pinned ArduinoJson.
 //
-// Rates (api.coinbase.com/v2/exchange-rates?currency=BTC): one JSON object
-// and nothing after it, saying it prices BTC, each rate a string holding
-// one whole JSON number above zero. atof() took "94000oops" as 94000, and
+// Rates (api.coinbase.com/v2/exchange-rates?currency=BTC): one strict JSON
+// value (pxJsonStrict: no single quotes, no unquoted keys, nothing after
+// it but whitespace), saying it prices BTC, each rate a string holding one whole JSON
+// number above zero. atof() took "94000oops" as 94000, and
 // an answer pricing USD ("USD":"1") as a BTC price of $1.
 //
 // Candles (api.exchange.coinbase.com/products/BTC-USD/candles?granularity=
@@ -84,24 +85,104 @@ static inline bool pxJsonNumber(const char *s, size_t n, double *out, bool *isIn
   return true;
 }
 
-// ArduinoJson reads through this, so the bytes it took are counted: the
-// rates answer must be one object with nothing after it but whitespace.
-struct PxCountedReader {
-  const char *p;
-  size_t n, at;
-  int read() { return at < n ? (unsigned char)p[at++] : -1; }
-  size_t readBytes(char *out, size_t k) {
-    size_t m = n - at < k ? n - at : k;
-    memcpy(out, p + at, m);
-    at += m;
-    return m;
-  }
-};
-
 static inline bool pxOnlySpace(const char *p, size_t from, size_t n) {
   for (size_t i = from; i < n; i++)
     if (p[i] != ' ' && p[i] != '\t' && p[i] != '\r' && p[i] != '\n') return false;
   return true;
+}
+
+// The text is exactly one JSON value (RFC 8259) and whitespace, nothing
+// else. ArduinoJson is lenient: it takes 'single quotes', unquoted keys and
+// more, which Coinbase never sends; an answer that is not JSON is not an
+// answer. Strings: no raw control bytes, only JSON's escapes. Numbers:
+// pxJsonNumber (so at most 31 characters, stricter than JSON; the rates
+// answer has none outside its strings). Nesting at most PX_JSON_DEPTH deep.
+#define PX_JSON_DEPTH 16
+struct PxJsonCheck {
+  const char *p; size_t n, i;
+  void ws() { while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r' || p[i] == '\n')) i++; }
+  bool lit(const char *w) {
+    size_t k = strlen(w);
+    if (n - i < k || memcmp(p + i, w, k)) return false;
+    i += k; return true;
+  }
+  bool str() {
+    if (i >= n || p[i] != '"') return false;
+    i++;
+    while (i < n) {
+      unsigned char c = (unsigned char)p[i++];
+      if (c == '"') return true;
+      if (c < 0x20) return false;                                   // raw control, NUL
+      if (c == '\\') {
+        if (i >= n) return false;
+        char e = p[i++];
+        switch (e) {
+          case '"': case '\\': case '/': case 'b': case 'f': case 'n': case 'r': case 't': break;
+          case 'u':
+            for (int k = 0; k < 4; k++, i++) {
+              if (i >= n) return false;
+              char h = p[i];
+              if (!((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F'))) return false;
+            }
+            break;
+          default: return false;
+        }
+      }
+    }
+    return false;                                                    // unterminated
+  }
+  bool num() {
+    size_t s = i;
+    while (i < n && ((p[i] >= '0' && p[i] <= '9') || p[i] == '-' || p[i] == '+' ||
+                     p[i] == '.' || p[i] == 'e' || p[i] == 'E')) i++;
+    double v; bool integer;
+    return pxJsonNumber(p + s, i - s, &v, &integer);
+  }
+  bool value(int depth) {
+    if (depth > PX_JSON_DEPTH || i >= n) return false;
+    char c = p[i];
+    if (c == '{') {
+      i++; ws();
+      if (i < n && p[i] == '}') { i++; return true; }
+      while (true) {
+        ws();
+        if (!str()) return false;                                    // keys: strings only
+        ws();
+        if (i >= n || p[i] != ':') return false;
+        i++; ws();
+        if (!value(depth + 1)) return false;
+        ws();
+        if (i < n && p[i] == ',') { i++; continue; }
+        if (i < n && p[i] == '}') { i++; return true; }
+        return false;
+      }
+    }
+    if (c == '[') {
+      i++; ws();
+      if (i < n && p[i] == ']') { i++; return true; }
+      while (true) {
+        ws();
+        if (!value(depth + 1)) return false;
+        ws();
+        if (i < n && p[i] == ',') { i++; continue; }
+        if (i < n && p[i] == ']') { i++; return true; }
+        return false;
+      }
+    }
+    if (c == '"') return str();
+    if (c == 't') return lit("true");
+    if (c == 'f') return lit("false");
+    if (c == 'n') return lit("null");
+    return num();
+  }
+};
+static inline bool pxJsonStrict(const char *p, size_t n) {
+  if (!p) return false;
+  PxJsonCheck j = { p, n, 0 };
+  j.ws();
+  if (!j.value(0)) return false;
+  j.ws();
+  return j.i == n;
 }
 
 // A JSON string as (pointer, length), or false: not a string. Lengths, not
@@ -121,13 +202,13 @@ static inline bool pxParseRates(const char *body, size_t len, const char *const 
                                 int nCodes, float *fresh) {
   for (int i = 0; i < nCodes; i++) fresh[i] = 0;
   if (!body || len == 0 || len > PX_RATES_MAX_BYTES) return false;
+  if (!pxJsonStrict(body, len)) return false;                     // JSON, strictly
   JsonDocument filter;
   filter["data"]["currency"] = true;
   for (int i = 0; i < nCodes; i++) filter["data"]["rates"][codes[i]] = true;
-  JsonDocument doc;
-  PxCountedReader in = { body, len, 0 };
-  if (deserializeJson(doc, in, DeserializationOption::Filter(filter))) return false;
-  if (!pxOnlySpace(body, in.at, len)) return false;               // one document
+  JsonDocument doc;                                               // one document,
+  if (deserializeJson(doc, body, len, DeserializationOption::Filter(filter)))   // nothing
+    return false;                                                 // after (pxJsonStrict)
   const char *cur; size_t cn;
   if (!pxJsonStr(doc["data"]["currency"], &cur, &cn) || cn != 3 || memcmp(cur, "BTC", 3))
     return false;                                                  // it prices BTC

@@ -45,7 +45,6 @@ M = [
   # price_input.h: the Coinbase answers
   ("price_input.h", "if (!pxJsonStr(doc[\"data\"][\"currency\"], &cur, &cn) || cn != 3 || memcmp(cur, \"BTC\", 3))\n    return false;", "", "rates: no BTC base check"),
   ("price_input.h", "cn != 3 || memcmp(cur, \"BTC\", 3)", "cn < 3 || memcmp(cur, \"BTC\", 3)", "rates: BTC as a prefix (BTCX passes)"),
-  ("price_input.h", "  if (!pxOnlySpace(body, in.at, len)) return false;               // one document\n", "", "rates: something after the object allowed"),
   ("price_input.h", "if (!pxJsonNumber(s, n, &v, &integer) || !pxUsable(v)) continue;", "if (!pxJsonNumber(s, n, &v, &integer)) continue;", "rates: zero/negative rate kept"),
   ("price_input.h", "  if (i != n) return false;\n  char buf[32];", "  char buf[32];", "number: trailing garbage allowed"),
   ("price_input.h", "  if (s[i] == '-') i++;\n  if (i >= n) return false;", "  if (s[i] == '-' || s[i] == '+') i++;\n  if (i >= n) return false;", "number: a leading + allowed"),
@@ -70,6 +69,19 @@ M = [
   ("price_input.h", "  r->n = 0;\n  if (!pxUsableUtc(fetchUtc)) return;", "  r->n = 0;", "day-ago: closes kept with no clock"),
   ("price_input.h", "  int64_t hi = fetchUtc - PX_DAY_S + (int64_t)PX24_FRESH_MIN * 60 + PX_HOUR_S;", "  int64_t hi = fetchUtc - PX_DAY_S + PX_HOUR_S;", "day-ago: closes kept for the fetch only"),
   ("price_input.h", "  int64_t lo = fetchUtc - PX_DAY_S - PX_HOUR_S;", "  int64_t lo = fetchUtc - PX_DAY_S;", "day-ago: the earlier close of the bracket not kept"),
+  # pxJsonStrict: the rates document, strictly
+  ("price_input.h", "  if (!pxJsonStrict(body, len)) return false;                     // JSON, strictly\n", "", "json: no strict check before ArduinoJson"),
+  ("price_input.h", "        if (!str()) return false;                                    // keys: strings only", "        if (p[i] == '\"') { if (!str()) return false; } else { while (i < n && p[i] != ':') i++; }", "json: unquoted keys allowed"),
+  ("price_input.h", ("    if (i >= n || p[i] != '\"') return false;\n    i++;\n    while (i < n) {\n      unsigned char c = (unsigned char)p[i++];\n      if (c == '\"') return true;",
+                     "    if (c == '\"') return str();"),
+                    ("    if (i >= n || (p[i] != '\"' && p[i] != '\\'')) return false;\n    char q = p[i]; i++;\n    while (i < n) {\n      unsigned char c = (unsigned char)p[i++];\n      if (c == (unsigned char)q) return true;",
+                     "    if (c == '\"' || c == '\\'') return str();"), "json: single-quoted strings"),
+  ("price_input.h", "      if (c < 0x20) return false;                                   // raw control, NUL\n", "", "json: raw control bytes in strings"),
+  ("price_input.h", "          default: return false;\n        }", "          default: break;\n        }", "json: any escape"),
+  ("price_input.h", "        if (i < n && p[i] == ',') { i++; continue; }\n        if (i < n && p[i] == '}') { i++; return true; }", "        if (i < n && p[i] == ',') { i++; ws(); if (i < n && p[i] == '}') { i++; return true; } continue; }\n        if (i < n && p[i] == '}') { i++; return true; }", "json: a trailing comma in an object"),
+  ("price_input.h", "    if (depth > PX_JSON_DEPTH || i >= n) return false;", "    if (i >= n) return false;", "json: no depth cap"),
+  ("price_input.h", "  j.ws();\n  return j.i == n;", "  return true;", "json: anything after the value"),
+  ("price_input.h", "    if (c == 'n') return lit(\"null\");", "    if (c == 'n') return lit(\"null\");\n    if (c == 'N') return lit(\"NaN\");", "json: NaN as a literal"),
   ("event_queue.h", "typedef uint16_t ev_t;", "typedef uint8_t ev_t;", "events: ev_t back to uint8_t"),
   ("event_queue.h", "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (ev_t)~ev); }",
                     "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (uint8_t)~ev); }", "evClear: (uint8_t)~ev mask"),
@@ -84,6 +96,8 @@ M = [
   ("event_queue.h", "    case EV_PRICE:\n    case EV_P24:   return EVB_PRICE;\n    default:       return EVB_SILENT;",
                     "    default:       return EVB_CONF_TICKS;", "evBuzz: leftovers play CONF ticks"),
 ]
+
+COMPILE_FAIL_EXPECTED = {"events: ev_t back to uint8_t"}
 
 # price_input.h needs the pinned ArduinoJson: build.sh's copy, or $ARDUINOJSON
 AJ = os.environ.get("ARDUINOJSON", "ci/.build/sketchbook/libraries/ArduinoJson/src")
@@ -102,13 +116,20 @@ for f, old, new, label in M:
   tmp = tempfile.mkdtemp()
   for h in ("price_alarm.h", "event_queue.h", "price_input.h"): shutil.copy(os.path.join(SK, h), tmp)
   src = open(os.path.join(tmp, f)).read()
-  n = src.count(old)
-  if n != 1:
-    print(f"SKIP ({n} matches) {label}"); sys.exit(2)
-  open(os.path.join(tmp, f), "w").write(src.replace(old, new))
+  olds, news = (old, new) if isinstance(old, tuple) else ((old,), (new,))
+  for o, nw in zip(olds, news):
+    n = src.count(o)
+    if n != 1:
+      print(f"SKIP ({n} matches) {label}"); sys.exit(2)
+    src = src.replace(o, nw)
+  open(os.path.join(tmp, f), "w").write(src)
   test = {"price_alarm.h": "price_alarm_test", "event_queue.h": "event_queue_test",
           "price_input.h": "price_input_test"}[f]
   res = run(tmp, test)
+  # a break that does not compile proves nothing, unless that is the point
+  # (ev_t as uint8_t trips event_queue.h's static_assert)
+  if res == "compile error" and label not in COMPILE_FAIL_EXPECTED:
+    print(f"BROKEN  {label}  [the mutant does not compile]"); sys.exit(3)
   dead = not res.startswith("exit 0")
   killed += dead
   print(f"{'KILLED' if dead else 'SURVIVED'}  {label}  [{res}]")

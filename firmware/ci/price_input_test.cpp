@@ -74,6 +74,53 @@ static void testRates() {
     big += std::string(PX_RATES_MAX_BYTES + 1 - big.size(), ' ');   // valid, one byte over
     float f[3];
     check(!pxParseRates(big.c_str(), big.size(), CODES, 3, f) && f[0] == 0, "rates: over the byte cap"); }
+  // strict JSON, before ArduinoJson's leniency (Bitcoin's review of 491a0f7)
+  const char *notJson[] = {
+    "{'data':{'currency':'BTC','rates':{'USD':'94000'}}}",
+    "{data:{currency:\"BTC\",rates:{USD:\"94000\"}}}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"}},\"extra\":garbage}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"}},}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\",}}}",
+    "/* c */{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"}}}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"}}}// c",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"},\"x\":NaN}}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"},\"x\":01}}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"},\"x\":\"a\\x\"}}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"},\"x\":\"\\u12\"}}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"},\"x\":\"tab\there\"}}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"},\"x\":tru}}",
+    "{\"data\":{\"currency\":\"BTC\" \"rates\":{\"USD\":\"94000\"}}}",
+    "{\"data\"{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"}}}",
+    "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"}}",
+  };
+  for (const char *b : notJson) {
+    check(!pxJsonStrict(b, strlen(b)), "json: not strict JSON, on its own");
+    check(usdOf(b, &ok) == 0 && !ok, "rates: not strict JSON is refused whole");
+    uint32_t target = 95000; float fresh[3];
+    pxParseRates(b, strlen(b), CODES, 3, fresh);
+    check(!pxTargetStep(&target, PX_BELOW, fresh[0]) && target == 95000, "rates: not strict JSON rings no TARGET");
+  }
+  check(!pxJsonStrict("{\"a\":1} x", 9) && !pxJsonStrict("{\"a\":1}{}", 9) && !pxJsonStrict("[NaN]", 5) &&
+        !pxJsonStrict("[Infinity]", 10) && !pxJsonStrict("['a']", 5) && !pxJsonStrict("[1,]", 4) &&
+        !pxJsonStrict("{\"a\":1,}", 8) && !pxJsonStrict("", 0) && !pxJsonStrict("   ", 3),
+        "json: trailing text, NaN, Infinity, single quotes, trailing commas, nothing");
+  check(pxJsonStrict("{\"a\":1} \n", 9) && pxJsonStrict("[]", 2) && pxJsonStrict("\"s\"", 3) &&
+        pxJsonStrict("-0.5e-3", 7) && pxJsonStrict("null", 4), "json: plain values are fine");
+  { std::string raw = std::string("{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94") + '\0' + "000\"}}}";
+    float f[3];
+    check(!pxParseRates(raw.c_str(), raw.size(), CODES, 3, f) && f[0] == 0, "rates: a raw NUL is refused"); }
+  { std::string deep;
+    for (int k = 0; k < PX_JSON_DEPTH + 2; k++) deep += "[";
+    for (int k = 0; k < PX_JSON_DEPTH + 2; k++) deep += "]";
+    check(!pxJsonStrict(deep.c_str(), deep.size()), "json: nesting deeper than the cap is refused");
+    std::string ok16;
+    for (int k = 0; k < PX_JSON_DEPTH; k++) ok16 += "[";
+    for (int k = 0; k < PX_JSON_DEPTH; k++) ok16 += "]";
+    check(pxJsonStrict(ok16.c_str(), ok16.size()), "json: nesting at the cap is fine"); }
+  { const char *fine[] = {
+      "{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"94000\"}},\"x\":[1,-2.5e3,true,false,null,{},[],\"\\u00e9\\n\\\"\"]}",
+      " {\"data\" : {\"currency\" : \"BTC\" , \"rates\" : {\"USD\" : \"94000\"}}} \r\n" };
+    for (const char *b : fine) check(usdOf(b, &ok) == 94000.0f && ok, "rates: strict JSON with every kind of value is fine"); }
   // each rate on its own: a bad USD leaves a good EUR, and the other way
   ok = pxParseRates(R"({"data":{"currency":"BTC","rates":{"USD":"94000x","EUR":"88000.5","LBP":"8423456789.12"}}})",
                     strlen(R"({"data":{"currency":"BTC","rates":{"USD":"94000x","EUR":"88000.5","LBP":"8423456789.12"}}})"),
@@ -307,6 +354,47 @@ static void testBitcoinCases() {
     check(x.first == 0 && !x.second, "bitcoin: missing base currency is not proven BTC/USD"); }
 }
 
+// Bitcoin's selection contract (selection_review.py at 491a0f7: 19 checks,
+// 10 failed there), through the functions the sketch calls. Its fixture:
+// 30 rows from s0, row 25 (closing exactly 24 h before s0) at 95,000.
+static void testBitcoinSelection() {
+  auto bs = [](int n, int omit, int duplicate, bool distinct) {
+    std::string b = "["; bool first = true;
+    for (int k = 0; k < n; ++k) {
+      if (k == omit) continue;
+      if (!first) b += ",";
+      first = false;
+      long long t = 1800000000LL - 3600LL * (k == duplicate ? k - 1 : k);
+      int p = distinct ? 100000 + k : (k == 25 ? 95000 : 100000);
+      b += "[" + std::to_string(t) + ",90000,110000,100000," + std::to_string(p) + ",1]";
+    }
+    return b + "]";
+  };
+  check(accept(bs(30, -1, -1, true), S0).base == 100025.0f, "bitcoin sel: exact hit");
+  check(accept(bs(30, -1, -1, true), S0 + 1740).base == 100025.0f, "bitcoin sel: :29 selects earlier");
+  check(accept(bs(30, -1, -1, true), S0 + 1860).base == 100024.0f, "bitcoin sel: :31 selects later");
+  check(accept(bs(30, -1, -1, true), S0 + 1800).base == 100025.0f, "bitcoin sel: midpoint chooses the EARLIER close");
+  { Got x = accept(bs(30, 25, -1, false), S0 + 2700); check(x.ok && !x.full && x.base == 0, "bitcoin sel: a missing older bracket invalidates the baseline"); }
+  { Got x = accept(bs(25, -1, -1, false), S0 + 2700); check(x.ok && !x.full && x.base == 0, "bitcoin sel: one near close without a bracket is not enough"); }
+  { Got x = accept(bs(30, -1, 27, false), S0 + 2700); check(!x.ok, "bitcoin sel: a duplicate row after the candidate refuses the answer, so no baseline"); }
+  check(px24DayOk(true, 1000, 1090) && !px24DayOk(true, 1000, 1091), "bitcoin sel: the 90-min receipt guard, 91 stale");
+  // one fetch at :29, prices at :29 and :31: the close is chosen again
+  Got f = accept(bs(30, -1, -1, false), S0 + 1740);
+  float at29 = pxSelectDayAgo(&f.refs, S0 + 1740), at31 = pxSelectDayAgo(&f.refs, S0 + 1860);
+  check(f.ok && at29 == 95000.0f && at31 == 100000.0f, "bitcoin sel: :29 uses 95,000, :31 chooses 100,000 again");
+  uint8_t s = PX24_SEEDED;
+  check(px24Step(&s, 50, 99000, at29, true) == 0, "bitcoin sel: at :29, 99,000 on 95,000 is under 5 %");
+  check(px24Step(&s, 50, 100000, at31, true) == 0 && s == PX24_SEEDED, "bitcoin sel: at :31, 100,000 on 100,000 rings nothing");
+  // a previously valid selection, then a price with no usable UTC: frozen
+  float atBad = pxSelectDayAgo(&f.refs, 0);
+  uint8_t s2 = PX24_SEEDED;
+  check(atBad == 0 && px24Step(&s2, 50, 110000, atBad, px24DayOk(atBad > 0, 1000, 1000)) == 0 && s2 == PX24_SEEDED,
+        "bitcoin sel: an unusable observation UTC freezes 24H");
+  // a formerly valid selection expires: the closes kept run out
+  check(pxSelectDayAgo(&f.refs, S0 + 1740 + 5400) > 0, "bitcoin sel: still chosen 90 min after the fetch");
+  check(pxSelectDayAgo(&f.refs, S0 + 1740 + 5400 + 3601 + 60) == 0, "bitcoin sel: past the closes kept, none");
+}
+
 // The alerts through what the sketch runs: a real day rings, a real BTC
 // price rings TARGET, and a refused answer leaves the old state's clock alone.
 static void testAlerts() {
@@ -332,6 +420,7 @@ int main() {
   testCandleShape();
   testDayAgo();
   testBitcoinCases();
+  testBitcoinSelection();
   testAlerts();
   printf("price_input_test: %d checks, %d failed\n", checks, fails);
   return fails;
