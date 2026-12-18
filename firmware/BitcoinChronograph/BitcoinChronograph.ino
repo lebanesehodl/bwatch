@@ -5034,10 +5034,11 @@ public:
     plugInNow = false;
     dockAsked = false;               // a DOWN on the card was for that plug-in
   }
-  // The cable was first seen and no dock check has run since (chargeState()
-  // sets it, dockedLoop() consumes it, cableGone() clears it). Not RTC: a
-  // later wake, or a later press in this run, is not the plug-in, so a
-  // button held then is a press, not "held while plugging in".
+  // The cable was first seen and no dock check or face draw has run since
+  // (chargeState() sets it; dockedLoop(), the end of drawFaceBody() and
+  // cableGone() clear it). Not RTC: a later wake, or a later press in this
+  // run, is not the plug-in, so a button held then is a press, not "held
+  // while plugging in".
   bool plugInNow = false;
 
   // one battery model for the whole firmware: the glyph on the face and the
@@ -8122,9 +8123,15 @@ public:
   // gate at the bottom), it ends here. A stale ask outliving its draw opened
   // the dock on a later silent replug with no new DOWN (Bitcoin's review of
   // #49 at f7b5fe4). cableGone() ends it too.
+  // The plug-in's held-button chance (plugInNow) ends here as well: it
+  // belongs to the first draw after the cable was seen, whether or not that
+  // draw reached the dock gate. A draw that skipped it (back from the menu,
+  // where guiState is still the menu's until showWatchFace() has drawn) left
+  // the chance to a later UP or BACK in the same run (Bitcoin, 9262d41).
   void drawFaceBody() {
     drawFaceBodyOnce();
     dockAsked = false;
+    plugInNow = false;
   }
   void drawFaceBodyOnce() {
     sanitizeState();

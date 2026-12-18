@@ -879,6 +879,22 @@ static void cardPath(float bfv) {
              which ? "BACK (any button)" : "UP");
     check(declined && !w.inDocked && w.radioStarts == 0, what);
   }
+  // Bitcoin's 9262d41 case: the cable's first draw skips the dock gate (back
+  // from the menu, guiState still the menu's), then UP or BACK held later in
+  // the run: that draw spent the chance, no dock
+  for (int which = 0; which < 2; which++) {
+    reset(bfv); cellV = 3.80f; wake();
+    { W next; w = next; }
+    w.pressRun = true; usbIn = true; dispMode = 5;
+    w.drawExit = 0; w.drawFaceBody();             // sees the cable, skips the gate
+    bool spent = !w.plugInNow;
+    heldButton = true;
+    if (which == 0) w.upPressed();
+    w.drawExit = 1; w.drawFaceBody();             // a later press's redraw, to the gate
+    snprintf(what, sizeof what, "card (battFullV %.2f): the cable's first draw skipped the gate; %s held later in the run opens no dock", bfv,
+             which ? "BACK (any button)" : "UP");
+    check(spent && !w.inDocked && w.radioStarts == 0, what);
+  }
   // the other order: the watch awake from a press, a button pressed and
   // held as the cable goes in, its draw the first to see the cable: that is
   // held while plugging in, and docks (once)
@@ -1007,7 +1023,7 @@ if CARD:
     checks.append(("const int8_t shownMode = card ? DRAWN_CARD : dispMode;" in body and
                    "(drawnMode == DRAWN_CARD) != card)\n      restExitFull = true;" in body,
                    "face: the card going up or coming down is a full refresh"))
-    checks.append(("  void drawFaceBody() {\n    drawFaceBodyOnce();\n    dockAsked = false;\n  }" in src and
+    checks.append(("  void drawFaceBody() {\n    drawFaceBodyOnce();\n    dockAsked = false;\n    plugInNow = false;\n  }" in src and
                    "dockAsked = false;" in extract("  void cableGone() {") and
                    "drawFaceBodyOnce()" not in body.split("\n", 1)[1],
                    "face: DOWN's dock ask ends with every draw, whatever its exit, and with an observed unplug"))
