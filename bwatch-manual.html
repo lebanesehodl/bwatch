@@ -355,7 +355,7 @@ footer a{color:var(--ink)}
             <td>Turn the box dial. In WAL, cycle receive QR and Lightning</td>
             <td class="hold">Fetch everything now</td></tr>
         <tr><td class="k">DOWN</td>
-            <td>Light, dark, or automatic theme</td>
+            <td>Light, dark, or automatic theme. On the charging screen, open DOCK</td>
             <td class="hold">In WAL, hide the balance</td></tr>
         <tr><td class="k">MENU</td>
             <td>Settings, wallet, time travel</td>
@@ -539,7 +539,8 @@ footer a{color:var(--ink)}
         <span>Plug in and leave it. The watch sleeps so the charger's whole output reaches the
         cell. The corner reads CHG while the charger reports charging, USB when it cannot say.
         DOCK opens on its own only when the charger reports it has finished. To open it sooner,
-        hold a button while you plug in.</span></li>
+        press DOWN on the charging screen, or plug in and hold a button until the screen has
+        redrawn.</span></li>
       <li><b>MENU → Setup WiFi</b>
         <span>Join the network the watch advertises, then pick yours from the list. It holds
         three networks — add your phone's hotspot as one of them.</span></li>
@@ -556,6 +557,26 @@ footer a{color:var(--ink)}
 
     <div>
       <div class="note" style="margin-top:0">
+        <div class="eyebrow">On the charging screen</div>
+        <p>With the cable in, a charging screen takes the place of the face, under the clock.
+        It says what the charger reports and no more. <b>~58%</b> is an estimate from time on
+        the cable. <b>58%</b> is a reading from the cell's voltage, taken on battery.
+        <b>--%</b> is no reading. The watch never shows a figure read from the cable.</p>
+        <p><b>FULL UNKNOWN</b>: the charger is not reporting. The screen shows the time on USB
+        and <b>On battery</b>, the last reading taken before the cable went in, or <b>--%</b>.
+        No estimate, no bolt. <b>CHARGER STOPPED</b>: the charger reported charging, then
+        stopped, and the watch is confirming. <b>CHARGING</b>: the charger reports charging.
+        The estimate stops at 95%. <b>FULL</b>: the charger reports it has finished, and DOCK
+        opens on its own. If it charges again afterwards the screen reads <b>Topping up</b> and
+        holds 100%.</p>
+        <p><b>DOWN</b> opens DOCK, and the screen says so beside the button. Live Wi-Fi may slow
+        charging. UP and BACK do nothing on this screen, and MENU works as ever. Holding BACK
+        does not leave time travel while it is up: unplug first. Unplugged, the faces return and
+        the battery is read afresh.</p>
+        <p>FULL is the charger's word, not a measurement. A weak supply or cable can look the
+        same, so trust it only on a charger and cable you know are good.</p>
+      </div>
+      <div class="note">
         <div class="eyebrow">On the hotspot</div>
         <p>iPhone hotspots default to 5 GHz and the watch is 2.4 GHz only — turn on
         <b>Maximize Compatibility</b> or it will never see the network.</p>
