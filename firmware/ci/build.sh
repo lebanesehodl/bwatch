@@ -130,6 +130,16 @@ cc="${CC:-cc}"
 WX_PROBE="$tmp/wx_live_probe" WX_LIVE_REQUIRED="${WX_LIVE_REQUIRED:-${GITHUB_ACTIONS:+1}}" \
   "$here/wx_roots_check.sh"
 
+# and the out-of-charge check (rest_guard.h): the old check's cases, the
+# brownout rest, and where the sketch calls it
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+  "$here/rest_guard_test.cpp" -o "$tmp/rest_guard_test"
+"$tmp/rest_guard_test" "$sketch/BitcoinChronograph.ino"
+# and the same hold on the button path: the sketch's own handleButtonPress()
+# and menu code, extracted and run against stubs
+python3 "$here/rest_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/rest_path" "$cxx"
+
 # The commit this builds, stamped into the firmware for About (FW_ID in the
 # sketch) and into the images' names below: the same seven characters.
 commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
