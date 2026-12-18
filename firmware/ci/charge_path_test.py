@@ -174,11 +174,12 @@ struct W {
   bool battEstimated = false;
   // the buttons and the dock (stubs round the sketch's own methods)
   bool dockAsked = false, forceFetch = false, fetchPending = false, heldLong = false;
-  bool plugInNow = false;           // the sketch's member: this run saw the cable go in
+  bool plugInNow = false;           // the sketch's member: the cable first seen, no dock check since
+  bool pressRun = false;            // the sketch's member: this run began with a press
   // the face draw, stubbed round its wrapper: 0 leaves early (a QR view, an
   // event), 1 reaches the bottom and its dock gate
   int drawExit = 0;
-  void drawFaceBodyOnce() { if (drawExit == 1) dockEntry(); }
+  void drawFaceBodyOnce() { chargeState(); if (drawExit == 1) dockEntry(); }   // the face asks first, as its guard does
   int leftTo = -1, radioStarts = 0;
   uint32_t lastWalletMin = 0;
   int fg() { return 1; }
@@ -863,6 +864,40 @@ static void cardPath(float bfv) {
   snprintf(what, sizeof what, "card (battFullV %.2f): DOWN's ask has no one-draw lifetime", bfv);
   check(false, what);
 #endif
+  // Bitcoin's 08f3300 case: the plug-in's own draw reaches the dock check
+  // with no button (declined), then, in the same run, UP or BACK held
+  // through a press's redraw: the plug-in's chance is spent, no dock
+  for (int which = 0; which < 2; which++) {
+    reset(bfv); cellV = 3.80f; wake();
+    { W next; w = next; }                         // the run the cable woke
+    usbIn = true; w.drawExit = 1; w.drawFaceBody();
+    bool declined = !w.inDocked;
+    dispMode = 5; heldButton = true;
+    if (which == 0) w.upPressed();
+    w.drawFaceBody();                             // the press's redraw, same run
+    snprintf(what, sizeof what, "card (battFullV %.2f): after the plug-in's check declined, %s held later in the run opens no dock", bfv,
+             which ? "BACK (any button)" : "UP");
+    check(declined && !w.inDocked && w.radioStarts == 0, what);
+  }
+  // a run a press began: the cable first seen in that press's draw, UP held
+  reset(bfv); cellV = 3.80f; wake();
+  { W next; w = next; }
+  w.pressRun = true; usbIn = true; heldButton = true; dispMode = 5;
+  w.upPressed(); w.drawExit = 1; w.drawFaceBody();
+  snprintf(what, sizeof what, "card (battFullV %.2f): in a run a press began, a held button is that press: no dock", bfv);
+  check(!w.inDocked && w.radioStarts == 0, what);
+  // and the positive controls through the draw: held in the run the cable
+  // woke docks; DOWN in a press's run docks
+  reset(bfv); cellV = 3.80f; wake();
+  { W next; w = next; }
+  usbIn = true; heldButton = true; w.drawExit = 1; w.drawFaceBody();
+  bool heldDocks = w.inDocked && !w.plugInNow;
+  reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+  { W next; w = next; }
+  w.pressRun = true; dispMode = 5; w.downPressed(); w.drawExit = 1; w.drawFaceBody();
+  snprintf(what, sizeof what, "card (battFullV %.2f): held while the cable wakes it docks (and spends the chance); DOWN in a press's run docks", bfv);
+  check(heldDocks && w.inDocked, what);
+
   // a FULL with an unknown start: the top-up is still FULL
   reset(bfv);
   usbIn = true; statLow = true; wake(); minutes(12); wake();
@@ -931,7 +966,9 @@ fails = subprocess.run([str(exe)]).returncode
 # held while plugging in. Checked in the sketch's own dockedLoop().
 dock = extract("  void dockedLoop() {")
 checks = []
-force = dock.find("bool force = dockAsked || (held && plugInNow);")
+force = dock.find("bool force = dockAsked || (held && plugInNow && !pressRun);")
+if force >= 0 and "    plugInNow = false;               // the plug-in's one chance, taken or not" not in dock:
+    force = -1                          # the plug-in's chance must be spent at the check
 if force < 0:                           # before the card: a held button only
     force = dock.find("bool force = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||")
 gate = dock.find("if (!force && chargeState() != CS_FULL) {")

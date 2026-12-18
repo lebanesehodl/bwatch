@@ -122,7 +122,8 @@ static inline void chargeCardUsbLine(char *out, long usbMin) {
 //             reading on battery
 // startPct    the plug-in's start, the last reading on battery (chgFromPct)
 // usbMin      minutes since the cable went in, -1 if not known
-// cold        the case is at or below 0 C: the IC will not charge
+// cold        the case reads at or below 0 C: the face's own warning, shown
+//             again here (a case temperature, not the IC's verdict)
 static inline void chargeCard(ChargeCard &c, int cs, bool chgSeenOn,
                               bool chgLearned, int pct, bool est,
                               int startPct, long usbMin, bool cold) {

@@ -5034,8 +5034,9 @@ public:
     plugInNow = false;
     dockAsked = false;               // a DOWN on the card was for that plug-in
   }
-  // This run saw the cable go in (chargeState() set it). Not RTC: a later
-  // wake, a press on the charging card included, is not the plug-in, so a
+  // The cable was first seen and no dock check has run since (chargeState()
+  // sets it, dockedLoop() consumes it, cableGone() clears it). Not RTC: a
+  // later wake, or a later press in this run, is not the plug-in, so a
   // button held then is a press, not "held while plugging in".
   bool plugInNow = false;
 
@@ -12360,17 +12361,21 @@ public:
     pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
     pinMode(UP_BTN_PIN, INPUT);   pinMode(DOWN_BTN_PIN, INPUT);
     // DOWN on the charging card ([OPEN DOCK]) asks the same way. A held
-    // button counts only on the run that saw the cable go in (plugInNow):
-    // later, the card is up and a press on it is that button's own (UP and
-    // BACK do nothing), not a request for the dock (Bitcoin's review of #49
-    // at 1734fcb: UP or BACK held on the card opened it).
+    // button is "held while plugging in" only at the first dock check after
+    // the cable was first seen (plugInNow, consumed here), and only on a run
+    // the cable or the clock woke, not one a press began (pressRun: there
+    // the press is that button's own, and UP and BACK do nothing on the
+    // card). Bitcoin's reviews of #49: UP or BACK held on the card opened the
+    // dock at 1734fcb (any held button), and again at 08f3300 later in the
+    // same run, after the plug-in's own check had declined it.
     chargeState();                   // first: a plug-in seen only now counts
     bool held = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
                  digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
                  digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
                  digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
-    bool force = dockAsked || (held && plugInNow);
+    bool force = dockAsked || (held && plugInNow && !pressRun);
     dockAsked = false;
+    plugInNow = false;               // the plug-in's one chance, taken or not
     // Ask the charge IC, not the ADC.
     //
     // This gate used to read batteryPct() < 0.95, which never once fired: with
