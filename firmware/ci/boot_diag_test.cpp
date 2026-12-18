@@ -1,0 +1,115 @@
+// Host test for firmware/BitcoinChronograph/boot_diag.h (TEST IMAGE ONLY),
+// run by build.sh before the sketch compiles:
+//   c++ -I<sketch> boot_diag_test.cpp && ./a.out <sketch>/BitcoinChronograph.ino
+// The marker word, the names, the ring, and where the sketch sets each
+// stage. Exit status: the number of failed checks.
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <fstream>
+#include <sstream>
+#include "boot_diag.h"
+
+static int fails = 0, checks = 0;
+static void check(bool ok, const char *what) {
+  checks++;
+  if (!ok) { fails++; printf("FAIL %s\n", what); }
+}
+
+static void marker() {
+  for (int s = 0; s < DG_N; s++)
+    check(diagPrevStage(diagWord((uint8_t)s)) == s, "marker: every stage reads back");
+  check(diagPrevStage(0) == DG_NONE, "marker: zero is no marker");
+  check(diagPrevStage(0xFFFFFFFFu) == DG_NONE, "marker: erased is no marker");
+  check(diagPrevStage(0xD1A70002u) == DG_NONE, "marker: a wrong magic is no marker");
+  check(diagPrevStage(DIAG_MAGIC | 0x7F) == DG_NONE, "marker: a stage past the list is no marker");
+  check(diagPrevStage(DIAG_MAGIC | 0x0102) == DG_NONE, "marker: a stray bit in the magic is no marker");
+  check(!strcmp(diagStageName(DG_WIFI_IN), "WIFI>"), "names: WIFI>");
+  check(!strcmp(diagStageName(DG_NONE), "-"), "names: none");
+  check(!strcmp(diagStageName(200), "?"), "names: unknown stage");
+  check(!strcmp(diagRstName(9), "BROWNOUT"), "names: 9 is BROWNOUT (IDF v4.4.7)");
+  check(!strcmp(diagRstName(4), "PANIC"), "names: 4 is PANIC");
+  check(!strcmp(diagRstName(6), "TASK_WDT"), "names: 6 is TASK_WDT");
+  check(!strcmp(diagRstName(1), "POWERON"), "names: 1 is POWERON");
+  check(!strcmp(diagRstName(11), "?"), "names: past SDIO");
+  for (int s = 0; s < DG_N; s++) check(strlen(diagStageName((uint8_t)s)) <= 7, "names: a stage fits its column");
+  for (int r = 0; r <= 10; r++) check(strlen(diagRstName((uint8_t)r)) <= 8, "names: a reason fits its column");
+}
+
+static void ring() {
+  DiagRing g; memset(&g, 0, sizeof g);
+  const uint8_t *e;
+  check(!diagNewest(g, 0, &e), "ring: empty has no newest");
+  diagAppend(g, 9, DG_WIFI_IN, 3.41f);
+  check(diagNewest(g, 0, &e) && e[0] == 9 && e[1] == DG_WIFI_IN && e[2] == 171,
+        "ring: one boot reads back (3.41 V = 171)");
+  check(!diagNewest(g, 1, &e), "ring: nothing before the first");
+  for (int i = 0; i < 30; i++) diagAppend(g, (uint8_t)(i % 11), (uint8_t)(i % DG_N), 3.0f + i * 0.01f);
+  check(g.count == 31, "ring: counts every boot");
+  bool order = true;
+  for (int k = 0; k < DIAG_N; k++) {
+    int i = 29 - k;
+    if (!diagNewest(g, k, &e) || e[0] != i % 11 || e[1] != i % DG_N ||
+        e[2] != diagV50(3.0f + i * 0.01f)) order = false;
+  }
+  check(order, "ring: the newest twelve, newest first, after wrapping");
+  check(!diagNewest(g, DIAG_N, &e), "ring: only twelve kept");
+  check(diagV50(0) == 0 && diagV50(-1) == 0 && diagV50(9.9f) == 254 && diagV50(4.2f) == 210,
+        "ring: volts stored as vlog does, clamped");
+  g.next = 200;                                  // a blob that is not ours
+  check(!diagNewest(g, 0, &e), "ring: a bad slot index reads nothing");
+  diagAppend(g, 1, 0, 4.0f);
+  check(g.next == 1 && diagNewest(g, 0, &e) && e[0] == 1, "ring: and writes from slot 0");
+}
+
+static std::string body(const std::string &s, const char *head) {
+  size_t a = s.find(head);
+  if (a == std::string::npos) return "";
+  size_t b = s.find("\n  }\n", a);
+  return s.substr(a, b == std::string::npos ? std::string::npos : b - a);
+}
+
+static void callSites(const char *ino) {
+  std::ifstream f(ino);
+  if (!f) { check(false, "source: sketch readable"); return; }
+  std::stringstream ss; ss << f.rdbuf();
+  std::string s = ss.str();
+  std::string setup = body(s, "void setup() {");
+  check(setup.find("watchy.diagBoot();") != std::string::npos &&
+        setup.find("watchy.diagBoot();") < setup.find("watchy.init();"),
+        "source: setup() records the boot before init()");
+  std::string w = body(s, "bool myConnectWiFi() {");
+  size_t in = w.find("diagMark(DG_WIFI_IN);"), call = w.find("myConnectWiFiInner();"),
+         out = w.find("diagMark(ok ? DG_WIFI_OK : DG_WIFI_FAIL);");
+  check(in != std::string::npos && call != std::string::npos && out != std::string::npos &&
+        in < call && call < out, "source: every join is marked before and after");
+  check(s.find("bool myConnectWiFiInner() {") != std::string::npos &&
+        body(s, "bool myConnectWiFiInner() {").find("myConnectWiFi()") == std::string::npos &&
+        body(s, "bool myConnectWiFiInner() {").find("Watchy::connectWiFi()") != std::string::npos,
+        "source: the join calls neither wrapper nor itself, and still the library's connect");
+  std::string fa = body(s, "bool fetchAll() {");
+  size_t ssid = fa.find("syncStep(SY_WIFI, WiFi.SSID()"), mk = fa.find("diagMark(DG_SYNC_SHOWN);"),
+         ntp = fa.find("syncStep(SY_TIME, \"NTP\", 0);");
+  check(ssid != std::string::npos && mk != std::string::npos && ntp != std::string::npos &&
+        ssid < mk && mk < ntp, "source: SYNC is marked right after the joined network is drawn");
+  check(s.find("bool fok = fetchAll();\n      diagMark(DG_FETCHED);") != std::string::npos,
+        "source: FETCHED is marked when fetchAll() returns");
+  check(s.find("if (drawDepth == 0) diagMark(DG_DRAWN);") != std::string::npos,
+        "source: DRAWN is marked when the outermost draw finishes");
+  // what the diagnostics may not record or show
+  std::string d = body(s, "void diagBoot() {") + body(s, "void diagScreen() {");
+  const char *banned[] = { "SSID", "BSSID", "psk", "wifiPass", "wifiSsid", "zpub",
+                           "xpub", "desc", "Address", "lnAddr" };
+  bool clean = d.size() > 200;
+  for (const char *b : banned) if (d.find(b) != std::string::npos) clean = false;
+  check(clean, "source: the diagnostics hold no network names, keys or addresses");
+}
+
+int main(int argc, char **argv) {
+  marker();
+  ring();
+  if (argc > 1) callSites(argv[1]);
+  else check(false, "source: sketch path given");
+  printf("boot_diag_test: %d checks, %d failed\n", checks, fails);
+  return fails;
+}
