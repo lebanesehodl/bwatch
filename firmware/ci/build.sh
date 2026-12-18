@@ -75,6 +75,14 @@ watchy="$libs/Watchy/src"
   -c "$here/case_temp_test.cpp" -o "$tmp/case_temp_test.o"
 "$cxx" -o "$tmp/case_temp_test" "$tmp/case_temp_test.o" "$tmp/bma4.o"
 "$tmp/case_temp_test"
+# and the charge state (charge_state.h): full only from the charge IC, never
+# from the charger rail's voltage or time on the cable; then the sketch's own
+# battery code, extracted and run against stubs, OP's Dec 18 sequence included
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+  "$here/charge_state_test.cpp" -o "$tmp/charge_state_test"
+"$tmp/charge_state_test"
+python3 "$here/charge_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/charge_path" "$cxx"
 
 arduino-cli compile \
   --fqbn "$FQBN" \

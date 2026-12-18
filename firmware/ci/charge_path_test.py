@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Host test for the watch's charge state and battery figure, run by build.sh.
+
+The sketch's own chargeState(), batteryVolts(), battVoltsTrue(), curvePct(),
+lastLoggedPct(), chgRate(), endRun(), timeSane(), batteryPct() and
+batteryPctShown() are extracted unchanged from BitcoinChronograph.ino and
+run against stubs: the USB-detect and CHG_STAT pins, the ADC (on the cable
+it reads the charger's rail, off it the cell), millis(), the RTC clock,
+Preferences and the hourly log in flash. The checks are what an honest
+figure is, so a sketch that claims full from the rail fails them: run
+against #42 (9524d7a) or main (f5dbed1) it reproduces OP's Dec 18 sequence,
+~10% -> 100% after 5 min with the pin HIGH -> 40% unplugged -> ~45%.
+
+  charge_path_test.py <BitcoinChronograph.ino> <sketch dir> <work dir> [c++ [flags...]]
+
+Exit status: the number of failed checks.
+"""
+import pathlib
+import subprocess
+import sys
+
+ino, sketch, work = (pathlib.Path(a) for a in sys.argv[1:4])
+cxx = sys.argv[4] if len(sys.argv) > 4 else "c++"
+extra = sys.argv[5:]
+src = ino.read_text()
+
+
+def extract(sig):
+    p = src.index(sig)
+    q = src.index("\n  }\n", p) + len("\n  }")
+    return src[p:q]
+
+
+names = ["  int chargeState() {", "  float batteryVolts() {", "  float battVoltsTrue() {",
+         "  float curvePct(float v) {", "  int lastLoggedPct() {", "  float chgRate() {",
+         "  void endRun(int endPct) {", "  bool timeSane(uint32_t t) {",
+         "  float batteryPct() {", "  int batteryPctShown() {"]
+methods = "\n".join(extract(n) for n in names)
+
+pre = r'''
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#if __has_include("battery_latch.h")
+#include "battery_latch.h"
+#define HAVE_LATCH 1
+#endif
+#if __has_include("charge_state.h")
+#include "charge_state.h"
+#endif
+#define USB_DET_PIN 21
+#define CHG_STAT_PIN 10
+#define INPUT 0
+#define INPUT_PULLUP 1
+#define LOW 0
+#define HIGH 1
+#define VLOG_N 72
+#define VLOG_CHG 0xFF
+#define CHG_RATE_DEFAULT 3.00f
+#define CHG_RATE_MAX 5.00f
+#define USB_SETTLE_MIN 3
+#define CHG_EST_CAP 95
+// the world
+static bool usbIn = false;           // the cable
+static bool statLow = false;         // the charge IC's status pin
+static float cellV = 3.70f;          // what the cell reads off the cable, raw
+static float railV = 3.92f;          // what the ADC reads on the cable, raw
+static unsigned long nowMs = 0;      // millis() since this boot
+static uint32_t nowS = 1797580800;   // the RTC, unix seconds
+unsigned long millis() { return nowMs; }
+void delay(unsigned long) {}
+void delayMicroseconds(unsigned) {}
+void pinMode(int, int) {}
+int digitalRead(int pin) {
+  if (pin == USB_DET_PIN) return usbIn ? 1 : 0;
+  if (pin == CHG_STAT_PIN) return statLow ? LOW : HIGH;
+  return HIGH;
+}
+struct SerialT { int printf(const char*, ...) { return 0; } } Serial;
+static float learnedRate = -1;
+struct Preferences {
+  bool begin(const char*, bool) { return true; } void end() {}
+  float getFloat(const char*, float d) { return d; }
+  void putFloat(const char *k, float v) { if (!strcmp(k, "chgRate")) learnedRate = v; }
+};
+// RTC state: a power-on (reset() puts it back)
+static uint8_t vlog[VLOG_N]; static uint8_t vlogIdx;
+static bool chgSeenOn; static uint32_t usbSeenWake;
+static float minVoltSeen; static uint32_t minVoltWake; static uint8_t minVoltFlags;
+static uint32_t runStartT; static int8_t runStartPct; static uint8_t runProf;
+static int8_t chgFromPct; static uint32_t chgFromT; static bool chgLearned;
+static int8_t shownBattPct;
+#ifdef HAVE_LATCH
+static BattWin battWin;
+#endif
+static float runH[3] = {42, 48, 54}; static uint8_t battProfile = 0;
+static float battFullV = 3.92f;
+static uint32_t wakeMin;
+static bool travelActive = false;
+struct W {
+  bool inDocked = false;
+  bool battEstimated = false;
+  float chgRateCache = -1.0f;
+  uint32_t rtcNow() { return nowS; }
+  float rawVolts() { return usbIn ? railV : cellV; }
+'''
+
+post = r'''
+};
+static int fails = 0, checks = 0;
+static void check(bool ok, const char *what) {
+  checks++; if (!ok) { fails++; std::printf("FAIL %s\n", what); }
+}
+static W w;
+static void reset(float bfv) {
+  memset(vlog, 0, sizeof vlog); vlogIdx = 0;
+  chgSeenOn = false; usbSeenWake = 0;
+  minVoltSeen = 9.9f; minVoltWake = 0; minVoltFlags = 0;
+  runStartT = 0; runStartPct = -1; runProf = 0;
+  chgFromPct = -1; chgFromT = 0; chgLearned = false; shownBattPct = -1;
+#ifdef HAVE_LATCH
+  memset(&battWin, 0, sizeof battWin);
+#endif
+  battFullV = bfv; wakeMin = 0; nowMs = 0; learnedRate = -1;
+  usbIn = false; statLow = false;
+  w = W();
+}
+// one wake: what the face would draw (the glyph and the number both read here)
+struct Seen { int cs; int pct; bool est; };
+static Seen wake() { Seen s; s.pct = w.batteryPctShown(); s.est = w.battEstimated; s.cs = w.chargeState(); return s; }
+static void minutes(int m) { for (int i = 0; i < m; i++) { nowMs += 60000; nowS += 60; wakeMin++; } }
+static const char *nm(int cs) { return cs == 0 ? "cell" : cs == 1 ? "charging" : cs == 2 ? "FULL" : "unknown"; }
+
+// Dec 18 on OP's watch: the pin never goes LOW
+static void opSequence(float bfv) {
+  char what[160];
+  reset(bfv);
+  vlog[0] = (uint8_t)(3.375f * 50.0f + 0.5f); vlogIdx = 1;   // the boot loop's last sample
+  usbIn = true;
+  Seen a = wake();
+  minutes(5);
+  Seen b = wake();
+  cellV = 3.75f; usbIn = false; minutes(0);
+  Seen c = wake();
+  usbIn = true;
+  Seen d = wake();
+  minutes(2);
+  Seen e = wake();
+  std::printf("  [battFullV %.2f] plug-in %s %s%d%% | 5 min %s %s%d%% | unplugged %d%% | 2 min back %s %s%d%%\n",
+              bfv, nm(a.cs), a.est ? "~" : "", a.pct, nm(b.cs), b.est ? "~" : "", b.pct, c.pct,
+              nm(e.cs), e.est ? "~" : "", e.pct);
+  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): 5 min on the cable with the pin HIGH is not 100%%", bfv);
+  check(!(b.pct == 100 && !b.est), what);
+  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): never FULL without the IC seen charging", bfv);
+  check(a.cs != 2 && b.cs != 2 && d.cs != 2 && e.cs != 2, what);
+  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): never 'charging' either: the pin never said so", bfv);
+  check(a.cs != 1 && b.cs != 1 && d.cs != 1 && e.cs != 1, what);
+  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): every figure on the cable is a marked estimate, at most 95", bfv);
+  check(a.est && b.est && d.est && e.est && b.pct <= 95 && e.pct <= 95, what);
+  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): unplugged, the cell is measured, not carried over", bfv);
+  check(c.cs == 0 && !c.est && c.pct >= 0, what);
+}
+
+// the same unit left on the cable for ten hours
+static void longCharge(float bfv) {
+  char what[160];
+  reset(bfv);
+  cellV = 3.70f;
+  Seen s0 = wake();                       // on the cell first: a measured start
+  (void)s0;
+  usbIn = true;
+  int full = 0, charging = 0, over = 0, unmarked = 0, dockOpens = 0;
+  for (int m = 0; m < 600; m++) {
+    Seen s = wake();
+    if (s.cs == 2) { full++; dockOpens++; }
+    if (s.cs == 1) charging++;
+    if (s.pct > 95) over++;
+    if (!s.est) unmarked++;
+    minutes(1);
+  }
+  snprintf(what, sizeof what, "10 h on the cable, pin HIGH (battFullV %.2f): FULL %d times, the dock gate opened %d times (want 0, 0)",
+           bfv, full, dockOpens);
+  check(full == 0 && dockOpens == 0, what);
+  snprintf(what, sizeof what, "10 h on the cable, pin HIGH (battFullV %.2f): 'charging' %d, over 95%% %d, unmarked %d (want 0, 0, 0)",
+           bfv, charging, over, unmarked);
+  check(charging == 0 && over == 0 && unmarked == 0, what);
+  check(learnedRate < 0, "10 h, pin HIGH: no charge rate learned from a charge never seen");
+}
+
+// a working charger: LOW while it charges, then it terminates
+static void genuine(float bfv) {
+  char what[160];
+  reset(bfv);
+  cellV = 3.80f;
+  Seen s0 = wake();                       // measured on the cell
+  usbIn = true; statLow = false;
+  Seen p = wake();                        // the plug-in wake, before the IC starts
+  statLow = true; minutes(1);
+  Seen c1 = wake();
+  bool estOk = true, chg = true;
+  for (int m = 0; m < 40; m++) {
+    minutes(1); Seen s = wake();
+    if (s.cs != 1) chg = false;
+    if (!s.est || s.pct > 95) estOk = false;
+  }
+  statLow = false; minutes(1);
+  Seen f = wake();
+  std::printf("  [battFullV %.2f] working charger: from %d%%, plug-in %s, LOW %s ~%d%%, after 40 min %s %d%%%s, rate %.2f %%/min\n",
+              bfv, s0.pct, nm(p.cs), nm(c1.cs), c1.pct, nm(f.cs), f.pct, f.est ? " (est)" : "", learnedRate);
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): the plug-in wake before the IC starts claims nothing", bfv);
+  check(p.cs != 2 && p.cs != 1, what);
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): CHARGING while the pin is LOW, a marked estimate up to 95", bfv);
+  check(c1.cs == 1 && chg && estOk, what);
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): LOW then HIGH is FULL and 100%%, measured by the IC", bfv);
+  check(f.cs == 2 && f.pct == 100 && !f.est, what);
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): the charge rate is learned from it", bfv);
+  check(learnedRate > 0.2f && learnedRate <= 5.0f, what);
+  // after full, the IC tops the cell up: still full (chgLearned)
+  statLow = true; minutes(1);
+  Seen t = wake();
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): a top-up after full stays 100 (chgLearned)", bfv);
+  check(t.cs == 1 && t.pct == 100 && chgLearned, what);
+  statLow = false; minutes(1);
+  // unplugged after full: the cell is measured afresh
+  cellV = 3.90f; usbIn = false;
+  Seen u = wake();
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): unplugged after full, the cell is measured", bfv);
+  check(u.cs == 0 && !u.est, what);
+  // replugged at the top: the IC stays silent (above its recharge threshold)
+  usbIn = true; statLow = false;
+  bool noFull = true, marked = true;
+  for (int m = 0; m < 30; m++) { Seen s = wake(); if (s.cs == 2) noFull = false; if (!s.est) marked = false; minutes(1); }
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): replugged with the IC silent, no FULL from the last charge", bfv);
+  check(noFull && !chgSeenOn, what);
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): and its figure is a marked estimate", bfv);
+  check(marked, what);
+}
+
+int main() {
+  for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); }
+  std::printf("charge_path_test: %d checks, %d failed\n", checks, fails);
+  return fails;
+}
+'''
+
+work.mkdir(parents=True, exist_ok=True)
+cpp = work / "charge_path_test.cpp"
+cpp.write_text(pre + methods + post)
+exe = work / "charge_path_test"
+subprocess.run([cxx, "-std=c++11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                "-Wno-unused-function", "-Wno-format-truncation", *extra, "-I", str(sketch), str(cpp), "-o", str(exe)], check=True)
+fails = subprocess.run([str(exe)]).returncode
+
+# The dock: it opens on its own only on CS_FULL, and by hand with a button
+# held while plugging in. Checked in the sketch's own dockedLoop().
+dock = extract("  void dockedLoop() {")
+checks = []
+force = dock.find("bool force = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||")
+gate = dock.find("if (!force && chargeState() != CS_FULL) {")
+checks.append((force >= 0 and gate > force, "dock: a held button forces it; otherwise it waits for CS_FULL"))
+checks.append(("chargeState() != 2" not in dock and "chargeState() == 2" not in dock,
+               "dock: no bare state numbers left in the dock's decisions"))
+# The bolt on the glyph means charging: only CS_CHARGING draws it
+glyph = extract("  void drawBattery(int x, int y) {")
+checks.append(("bool charging = (cs == CS_CHARGING);" in glyph and "CS_UNKNOWN" not in glyph,
+               "glyph: the bolt only for CS_CHARGING, never for UNKNOWN"))
+for ok, what in checks:
+    if not ok:
+        print("FAIL source: " + what)
+        fails += 1
+print(f"charge_path_test source: {len(checks)} checks, {sum(1 for ok, _ in checks if not ok)} failed")
+sys.exit(fails)
