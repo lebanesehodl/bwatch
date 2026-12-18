@@ -75,6 +75,13 @@ watchy="$libs/Watchy/src"
   -c "$here/case_temp_test.cpp" -o "$tmp/case_temp_test.o"
 "$cxx" -o "$tmp/case_temp_test" "$tmp/case_temp_test.o" "$tmp/bma4.o"
 "$tmp/case_temp_test"
+# The price alerts (price_alarm.h) and the event queue they put their cards
+# on (event_queue.h): plain C++, no Arduino, no driver.
+for t in price_alarm event_queue; do
+  "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+    "$here/${t}_test.cpp" -o "$tmp/${t}_test"
+  "$tmp/${t}_test"
+done
 
 arduino-cli compile \
   --fqbn "$FQBN" \
