@@ -44,7 +44,19 @@ for n in ("  static float median5(float *s) {", "  float trueVolts(float raw) {"
         names.append(n)
 if "  void cableGone() {" in src:            # every observed disconnect
     names.append("  void cableGone() {")
+# the charging card and the buttons on it (Dec 18), where they exist
+CARD = "  void drawChargeCard() {" in src
+if CARD:
+    names += ["  bool chargeCardUp() {", "  void drawChargeCard() {"]
+names += ["  void downPressed() {", "  void upPressed() {"]
 methods = "\n".join(extract(n) for n in names)
+if CARD:
+    methods = "#define HAVE_CARD 1\n" + methods
+# the dock's entry, unchanged, up to its loop: who may open it
+_d0 = src.index("  void dockedLoop() {")
+_entry = src[_d0:src.index("    uint8_t lastMin =", _d0)]
+methods += "\n" + _entry.replace("  void dockedLoop() {", "  void dockEntry() {", 1) + \
+           "    (void)lastChargeCheck;\n  }\n"
 # the dock's teardown, after its own debounced pin reads saw the cable go
 # (from its exit line to its end, unchanged)
 _d = src.index("  void dockedLoop() {")
@@ -59,6 +71,8 @@ pre = r'''
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <string>
+#include <vector>
 #if __has_include("battery_latch.h")
 #include "battery_latch.h"
 #define HAVE_LATCH 1
@@ -68,6 +82,14 @@ pre = r'''
 #endif
 #define USB_DET_PIN 21
 #define CHG_STAT_PIN 10
+#define MENU_BTN_PIN 1
+#define BACK_BTN_PIN 2
+#define UP_BTN_PIN 3
+#define DOWN_BTN_PIN 4
+#define BTN_ACTIVE 1
+#define M_WALT 8
+#define M_JOE 11
+static bool heldButton = false;     // a button held through the wake
 #define INPUT 0
 #define INPUT_PULLUP 1
 #define LOW 0
@@ -102,12 +124,24 @@ int digitalRead(int pin) {
     return usbIn ? 1 : 0;
   }
   if (pin == CHG_STAT_PIN) return statLow ? LOW : HIGH;
+  if (pin >= 1 && pin <= 4) return heldButton ? BTN_ACTIVE : !BTN_ACTIVE;
   return HIGH;
 }
-struct SerialT { int printf(const char*, ...) { return 0; } void println(const char*) {} } Serial;
+struct SerialT { int printf(const char*, ...) { return 0; } void println(const char*) {} void begin(int) {} } Serial;
 #define WIFI_OFF 0
-struct WiFiT { void mode(int) {} } WiFi;
+struct WiFiT { int sleeps = 0; bool lastSleep = false; void mode(int) {} void setSleep(bool b) { sleeps++; lastSleep = b; } } WiFi;
 void btStop() {}
+// the panel, as the card draws it: every string, in order
+struct GFXfont { int unused; };
+GFXfont FreeMonoBold9pt7b;          // (not static: unused on a sketch with no card)
+struct DisplayT {
+  std::vector<std::string> printed; int x = 0, y = 0;
+  void setTextColor(int) {} void setFont(const GFXfont *) {}
+  void setCursor(int cx, int cy) { x = cx; y = cy; }
+  void print(const char *t) { printed.push_back(t); }
+} display;
+static int8_t caseTempC = 99;
+static int dispMode = 0;
 static float learnedRate = -1;
 struct Preferences {
   bool begin(const char*, bool) { return true; } void end() {}
@@ -131,6 +165,20 @@ static bool travelActive = false;
 struct W {
   bool inDocked = false;
   bool battEstimated = false;
+  // the buttons and the dock (stubs round the sketch's own methods)
+  bool dockAsked = false, forceFetch = false, fetchPending = false, heldLong = false;
+  int leftTo = -1, radioStarts = 0;
+  uint32_t lastWalletMin = 0;
+  int fg() { return 1; }
+  int prevFace(int m) { return m - 1; }
+  int nextFace(int m) { return m + 1; }
+  void leaveFace(int m) { leftTo = m; }
+  bool heldFor(int, int) { return heldLong; }
+  void buzz(int, int) {}
+  uint32_t walletEveryMin() { return 60; }
+  bool myConnectWiFi() { ++radioStarts; return true; }
+  void partialRefresh() {}
+  float getBatteryVoltage() { return rawVolts(); }
   float chgRateCache = -1.0f;
   uint32_t rtcNow() { return nowS; }
   float rawVolts() {
@@ -164,10 +212,11 @@ static void reset(float bfv) {
   usbIn = false; statLow = false; flipAt = -1; flipAt2 = -1; adcReads = 0;
   flipBeforeAt = -1; railReads = 0;
   pinFlipAt = -1; pinFlipAt2 = -1; pinFlipAt3 = -1; pinFlipAt4 = -1; usbPinReads = 0;
+  heldButton = false; caseTempC = 99; dispMode = 0; WiFi = WiFiT(); display.printed.clear();
   w = W();
 }
 // one wake: what the face would draw (the glyph and the number both read here)
-struct Seen { int cs; int pct; bool est; const char *about; const char *tag; };
+struct Seen { int cs; int pct; bool est; const char *about; const char *tag; int start; };
 #ifdef CHARGE_ABOUT_MAX
 static const char *aboutLine(int cs) { return cs == 0 ? "Pwr  bat" : chargeAboutLine(cs, chgSeenOn); }
 static const char *tagOf(int cs) { return cs == 0 ? "" : chargeTag(cs); }
@@ -177,8 +226,13 @@ static const char *tagOf(int cs) { return cs == 0 ? "" : "CHG"; }
 #endif
 static Seen wake() {
   Seen s; s.pct = w.batteryPctShown(); s.est = w.battEstimated; s.cs = w.chargeState();
-  s.about = aboutLine(s.cs); s.tag = tagOf(s.cs); return s;
+  s.about = aboutLine(s.cs); s.tag = tagOf(s.cs); s.start = chgFromPct; return s;
 }
+// UNKNOWN (the IC silent, or a stop being confirmed): the figure is the last
+// reading on battery, the plug-in's start, unmarked; never an estimate that
+// moves with time on the cable, never anything from the rail (the card, Dec 18)
+static int r5(int p) { return p < 0 ? -1 : ((p + 2) / 5) * 5; }
+static bool onBatt(const Seen &s) { return s.cs == 3 && !s.est && s.pct == r5(s.start); }
 static void minutes(int m) { for (int i = 0; i < m; i++) { nowMs += 60000; nowS += 60; wakeMin++; } }
 static const char *nm(int cs) { return cs == 0 ? "cell" : cs == 1 ? "charging" : cs == 2 ? "FULL" : "unknown"; }
 
@@ -206,8 +260,10 @@ static void opSequence(float bfv) {
   check(a.cs != 2 && b.cs != 2 && d.cs != 2 && e.cs != 2, what);
   snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): never 'charging' either: the pin never said so", bfv);
   check(a.cs != 1 && b.cs != 1 && d.cs != 1 && e.cs != 1, what);
-  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): every figure on the cable is a marked estimate, at most 95", bfv);
-  check(a.est && b.est && d.est && e.est && b.pct <= 95 && e.pct <= 95, what);
+  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): on the cable the figure is the last reading on battery, and holds (%d%% %d%%, %d%% %d%%)",
+           bfv, a.pct, b.pct, d.pct, e.pct);
+  check(onBatt(a) && onBatt(b) && onBatt(d) && onBatt(e) && a.pct == b.pct && d.pct == e.pct &&
+        d.pct == c.pct && b.pct != 100, what);
   snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): unplugged, the cell is measured, not carried over", bfv);
   check(c.cs == 0 && !c.est && c.pct >= 0, what);
   snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): About says USB  FULL UNKNOWN throughout (%s / %s)", bfv, b.about, e.about);
@@ -223,7 +279,6 @@ static void longCharge(float bfv) {
   reset(bfv);
   cellV = 3.70f;
   Seen s0 = wake();                       // on the cell first: a measured start
-  (void)s0;
   usbIn = true;
   int full = 0, charging = 0, over = 0, unmarked = 0, dockOpens = 0;
   for (int m = 0; m < 600; m++) {
@@ -231,13 +286,13 @@ static void longCharge(float bfv) {
     if (s.cs == 2) { full++; dockOpens++; }
     if (s.cs == 1) charging++;
     if (s.pct > 95) over++;
-    if (!s.est) unmarked++;
+    if (!onBatt(s) || s.pct != s0.pct) unmarked++;   // the reading on battery, held
     minutes(1);
   }
   snprintf(what, sizeof what, "10 h on the cable, pin HIGH (battFullV %.2f): FULL %d times, the dock gate opened %d times (want 0, 0)",
            bfv, full, dockOpens);
   check(full == 0 && dockOpens == 0, what);
-  snprintf(what, sizeof what, "10 h on the cable, pin HIGH (battFullV %.2f): 'charging' %d, over 95%% %d, unmarked %d (want 0, 0, 0)",
+  snprintf(what, sizeof what, "10 h on the cable, pin HIGH (battFullV %.2f): 'charging' %d, over 95%% %d, not the held reading on battery %d (want 0, 0, 0)",
            bfv, charging, over, unmarked);
   check(charging == 0 && over == 0 && unmarked == 0, what);
   check(learnedRate < 0, "10 h, pin HIGH: no charge rate learned from a charge never seen");
@@ -288,10 +343,10 @@ static void genuine(float bfv) {
   // replugged at the top: the IC stays silent (above its recharge threshold)
   usbIn = true; statLow = false;
   bool noFull = true, marked = true;
-  for (int m = 0; m < 30; m++) { Seen s = wake(); if (s.cs == 2) noFull = false; if (!s.est) marked = false; minutes(1); }
+  for (int m = 0; m < 30; m++) { Seen s = wake(); if (s.cs == 2) noFull = false; if (!onBatt(s) || s.pct != u.pct) marked = false; minutes(1); }
   snprintf(what, sizeof what, "working charger (battFullV %.2f): replugged with the IC silent, no FULL from the last charge", bfv);
   check(noFull && !chgSeenOn, what);
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): and its figure is a marked estimate", bfv);
+  snprintf(what, sizeof what, "working charger (battFullV %.2f): and its figure is the reading on battery from the unplug", bfv);
   check(marked, what);
 }
 
@@ -319,8 +374,8 @@ static void noRenderReplug(float bfv) {
               bfv, off, nm(again.cs), again.est ? "~" : "", again.pct, chgLearned);
   snprintf(what, sizeof what, "no-render replug (battFullV %.2f): the silent IC does not inherit 100%%", bfv);
   check(!(again.pct == 100 && !again.est), what);
-  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): the figure stays a marked estimate, at most 95", bfv);
-  check(again.est && again.pct <= 95 && !chgLearned, what);
+  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): the figure is the hourly log's reading on battery", bfv);
+  check(onBatt(again) && again.pct == r5(w.lastLoggedPct()) && !chgLearned, what);
   snprintf(what, sizeof what, "no-render replug (battFullV %.2f): a new plug-in, timed from the replug", bfv);
   check(chgFromT == nowS, what);
   snprintf(what, sizeof what, "no-render replug (battFullV %.2f): its start is the last reading on the cell, the hourly log's", bfv);
@@ -337,7 +392,7 @@ static void noRenderReplug(float bfv) {
   snprintf(what, sizeof what, "no-render replug, empty log (battFullV %.2f): --%%, not the last plug-in's 100%% (%d%%)", bfv, none.pct);
   check(none.pct == -1 && none.cs == 3, what);
 
-  // the same with OP's silent unit, two hours in: the estimate restarts
+  // the same with OP's silent unit, two hours in: a new plug-in, from the log
   reset(bfv);
   cellV = 3.70f;
   vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;
@@ -348,9 +403,9 @@ static void noRenderReplug(float bfv) {
   usbIn = false; w.chargeState();        // out, nothing drawn
   usbIn = true;
   Seen back = wake();
-  snprintf(what, sizeof what, "no-render replug, silent unit (battFullV %.2f): the estimate restarts (%d%% -> %d%%)",
+  snprintf(what, sizeof what, "no-render replug, silent unit (battFullV %.2f): a new plug-in from the log's reading (%d%% -> %d%%)",
            bfv, late.pct, back.pct);
-  check(back.est && back.pct <= late.pct && chgFromT == nowS, what);
+  check(onBatt(back) && back.pct == r5(w.lastLoggedPct()) && chgFromT == nowS, what);
 
   // out with nothing drawn, then the first draw on the cell: measured afresh
   reset(bfv);
@@ -378,7 +433,7 @@ static void unsettledStop(float bfv) {
   Seen f = wake();
   std::printf("  [battFullV %.2f] unsettled stop: %s -> %s -> %s\n", bfv, c.about, u.about, f.about);
   snprintf(what, sizeof what, "unsettled stop (battFullV %.2f): CHECKING, tag USB, not FULL, not charging", bfv);
-  check(u.cs == 3 && !strcmp(u.about, "USB  CHECKING") && !strcmp(u.tag, "USB") && u.est, what);
+  check(u.cs == 3 && !strcmp(u.about, "USB  CHECKING") && !strcmp(u.tag, "USB") && onBatt(u), what);
   snprintf(what, sizeof what, "unsettled stop (battFullV %.2f): then FULL once the cable has settled", bfv);
   check(f.cs == 2 && !strcmp(f.about, "USB  FULL") && f.pct == 100, what);
 }
@@ -399,8 +454,13 @@ static void fromFull(float bfv) {
                 ic ? "charging" : "silent IC", a.est ? "~" : "", a.pct, b.est ? "~" : "", b.pct);
     snprintf(what, sizeof what, "from full (battFullV %.2f, %s): measured 100%% on the cell", bfv, ic ? "charging" : "silent IC");
     check(c.cs == 0 && c.pct == 100 && !c.est, what);
-    snprintf(what, sizeof what, "from full (battFullV %.2f, %s): on the cable it is ~95 at most, never ~100", bfv, ic ? "charging" : "silent IC");
-    check(a.est && b.est && a.pct <= 95 && b.pct <= 95 && a.pct >= 0, what);
+    if (ic) {
+      snprintf(what, sizeof what, "from full (battFullV %.2f, charging): the estimate is ~95 at most, never ~100", bfv);
+      check(a.est && b.est && a.pct <= 95 && b.pct <= 95 && a.pct >= 0, what);
+    } else {
+      snprintf(what, sizeof what, "from full (battFullV %.2f, silent IC): the reading on battery, 100%% unmarked, held", bfv);
+      check(onBatt(a) && onBatt(b) && a.pct == 100 && b.pct == 100, what);
+    }
   }
 }
 
@@ -426,7 +486,8 @@ static void cableMidReading(float bfv) {
     wake();
     adcReads = 0; flipAt = k;
     Seen i = wake();
-    if ((i.cs == 0 && !i.est && i.pct >= 0 && i.pct != cellPct) || (i.cs != 0 && !i.est && i.pct >= 0)) badIn++;
+    if ((i.cs == 0 && !i.est && i.pct >= 0 && i.pct != cellPct) ||
+        (i.cs != 0 && !i.est && i.pct >= 0 && !(onBatt(i) && i.pct == cellPct))) badIn++;
   }
   std::printf("  [battFullV %.2f] cable moving mid-reading, 24 points each way: cell %d%%, %d out / %d in wrong, %d blank\n",
               bfv, cellPct, badOut, badIn, blanks);
@@ -565,8 +626,8 @@ static void dockUnplug(float bfv) {
   Seen r = wake();
   std::printf("  [battFullV %.2f] dock exit then silent replug: %s %s%d%%, seen LOW %d, learned %d\n", bfv,
               nm(r.cs), r.est ? "~" : "", r.pct, chgSeenOn, chgLearned);
-  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): the replug is a new plug-in, UNKNOWN, ~95 at most, not FULL", bfv);
-  check(!w.inDocked && r.cs == 3 && !chgSeenOn && !chgLearned && r.est && r.pct <= 95, what);
+  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): the replug is a new plug-in, UNKNOWN, the log's reading on battery, not FULL", bfv);
+  check(!w.inDocked && r.cs == 3 && !chgSeenOn && !chgLearned && onBatt(r) && r.pct == r5(w.lastLoggedPct()), what);
   minutes(USB_SETTLE_MIN + 1);
   Seen s2 = wake();
   snprintf(what, sizeof what, "dock unplug (battFullV %.2f): and still not FULL once settled, the IC silent", bfv);
@@ -581,7 +642,156 @@ static void dockUnplug(float bfv) {
   check(q.cs == 3 && chgSeenOn, what);
 }
 
+// ---- the charging card (Dec 18): the sketch's own drawChargeCard() along
+// the real state paths, its buttons, and who may open the dock ----
+#ifdef HAVE_CARD
+static std::string card() {
+  display.printed.clear();
+  w.drawChargeCard();
+  std::string t;
+  for (size_t i = 0; i < display.printed.size(); i++) { if (i) t += "|"; t += display.printed[i]; }
+  return t;
+}
+static bool has(const std::string &t, const char *line) {
+  std::string l = std::string("|") + line + "|", h = "|" + t + "|";
+  return h.find(l) != std::string::npos;
+}
+#endif
+static void cardPath(float bfv) {
+  char what[220];
+#ifndef HAVE_CARD
+  snprintf(what, sizeof what, "charging card (battFullV %.2f): there is no charging card", bfv);
+  check(false, what);
+  (void)bfv;
+#else
+  char b[40];
+  // OP's unit: the pin never LOW. Five minutes in, then ten hours: the same
+  // reading on battery, no estimate, nothing moving but the time
+  reset(bfv);
+  vlog[0] = (uint8_t)(3.375f * 50.0f + 0.5f); vlogIdx = 1;
+  usbIn = true; wake();
+  minutes(5); wake();
+  std::string u5 = card();
+  snprintf(b, sizeof b, "On battery: %d%%", r5(w.lastLoggedPct()));
+  std::printf("  [battFullV %.2f] card, OP's unit: %s\n", bfv, u5.c_str());
+  snprintf(what, sizeof what, "card (battFullV %.2f): OP's unit reads USB POWER / FULL UNKNOWN / On USB 5 min / %s, the chip line, Wi-Fi, [OPEN DOCK]", bfv, b);
+  check(u5 == std::string("USB POWER|FULL UNKNOWN|On USB 5 min|") + b +
+             "|Charge chip gives no signal|Live Wi-Fi may slow charging|[OPEN DOCK]", what);
+  bool held = true;
+  for (int m = 0; m < 600; m += 30) { minutes(30); wake(); if (!has(card(), b)) held = false; }
+  std::string u10 = card();
+  snprintf(what, sizeof what, "card (battFullV %.2f): ten hours on, the same reading on battery, no ~, still UNKNOWN (%s)", bfv, u10.c_str());
+  check(held && u10.find('~') == std::string::npos && has(u10, "On USB 10h 05m") && has(u10, "FULL UNKNOWN"), what);
+  w.dockEntry();
+  snprintf(what, sizeof what, "card (battFullV %.2f): UNKNOWN never opens the dock on its own", bfv);
+  check(!w.inDocked && w.radioStarts == 0, what);
+
+  // no reading at all (a wiped log, the latch empty)
+  reset(bfv);
+  usbIn = true; wake();
+  std::string nr = card();
+  snprintf(what, sizeof what, "card (battFullV %.2f): no reading: On battery: --%% (%s)", bfv, nr.c_str());
+  check(has(nr, "On battery: --%") && has(nr, "On USB 0 min"), what);
+
+  // a working charger, through every card
+  reset(bfv);
+  cellV = 3.80f; Seen c0 = wake();
+  usbIn = true; wake();
+  std::string k0 = card();
+  statLow = true; minutes(1); wake();
+  std::string k1 = card();
+  statLow = false; minutes(1); wake();               // HIGH again, 2 min in: unsettled
+  std::string k2 = card();
+  w.dockEntry();
+  bool checkingDocked = w.inDocked;
+  minutes(2); wake();                                // settled: FULL
+  std::string k3 = card();
+  std::printf("  [battFullV %.2f] card, working charger: %s  >>  %s  >>  %s  >>  %s\n", bfv,
+              k0.c_str(), k1.c_str(), k2.c_str(), k3.c_str());
+  snprintf(b, sizeof b, "On battery: %d%%", c0.pct);
+  snprintf(what, sizeof what, "card (battFullV %.2f): plugged in, the IC not started: UNKNOWN with the measured %s", bfv, b);
+  check(has(k0, "USB POWER") && has(k0, b), what);
+  snprintf(what, sizeof what, "card (battFullV %.2f): the IC LOW: CHARGING / ~NN%% / the estimate lines / Wi-Fi", bfv);
+  check(has(k1, "CHARGING") && k1.find("|~") != std::string::npos && has(k1, "Estimate, capped at 95%") &&
+        has(k1, "Measured when unplugged") && has(k1, "Live Wi-Fi may slow charging") && has(k1, "[OPEN DOCK]"), what);
+  snprintf(what, sizeof what, "card (battFullV %.2f): LOW then HIGH inside the settle: CHARGER STOPPED / confirming charge, no estimate, no dock (%s)", bfv, k2.c_str());
+  check(has(k2, "CHARGER STOPPED") && has(k2, "confirming charge") && has(k2, b) && k2.find('~') == std::string::npos &&
+        k2.find("FULL") == std::string::npos && !checkingDocked, what);
+  snprintf(what, sizeof what, "card (battFullV %.2f): settled: FULL / 100%% / Charger reports finished / Opening DOCK..., no Wi-Fi line", bfv);
+  check(has(k3, "FULL") && has(k3, "100%") && has(k3, "Charger reports finished") && has(k3, "Opening DOCK...") &&
+        !has(k3, "Live Wi-Fi may slow charging") && has(k3, "[OPEN DOCK]"), what);
+  w.dockEntry();
+  snprintf(what, sizeof what, "card (battFullV %.2f): FULL opens the dock on its own, realtime (no modem sleep)", bfv);
+  check(w.inDocked && w.radioStarts == 1 && !WiFi.lastSleep, what);
+  w.inDocked = false;
+  snprintf(what, sizeof what, "card (battFullV %.2f): docked, no card: the faces are back", bfv);
+  { W keep = w; w.inDocked = true; bool up = w.chargeCardUp(); w = keep; check(!up, what); }
+  statLow = true; minutes(1); wake();                // the IC tops it up
+  std::string k4 = card();
+  snprintf(what, sizeof what, "card (battFullV %.2f): a top-up after FULL: FULL / 100%% / topping up (%s)", bfv, k4.c_str());
+  check(has(k4, "FULL") && has(k4, "100%") && has(k4, "topping up") && k4.find('~') == std::string::npos, what);
+
+  // the replug after that FULL, nothing drawn between: a new plug-in
+  statLow = false; minutes(1); wake();
+  vlog[0] = (uint8_t)(3.90f * 50.0f + 0.5f); vlogIdx = 1;
+  usbIn = false; w.chargeState();
+  usbIn = true; wake();
+  std::string k5 = card();
+  snprintf(b, sizeof b, "On battery: %d%%", r5(w.lastLoggedPct()));
+  snprintf(what, sizeof what, "card (battFullV %.2f): replugged with the IC silent: UNKNOWN, On USB 0 min, %s, not FULL (%s)", bfv, b, k5.c_str());
+  check(has(k5, "USB POWER") && has(k5, "On USB 0 min") && has(k5, b) && !has(k5, "100%") && !chgLearned, what);
+  w.dockEntry();
+  snprintf(what, sizeof what, "card (battFullV %.2f): and no dock on its own after the replug", bfv);
+  check(!w.inDocked, what);
+
+  // CHARGING with no start: --% / start level unknown
+  reset(bfv);
+  usbIn = true; statLow = true; wake();
+  std::string k6 = card();
+  snprintf(what, sizeof what, "card (battFullV %.2f): CHARGING with no start: --%% / start level unknown (%s)", bfv, k6.c_str());
+  check(has(k6, "CHARGING") && has(k6, "--%") && has(k6, "start level unknown") && k6.find('~') == std::string::npos, what);
+
+  // cold: the face's own warning stays
+  reset(bfv); usbIn = true; caseTempC = -2; wake();
+  snprintf(what, sizeof what, "card (battFullV %.2f): at or below 0 C: TOO COLD TO CHARGE", bfv);
+  check(has(card(), "TOO COLD TO CHARGE"), what);
+
+  // the buttons on the card
+  reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+  dispMode = 5;                                      // a face with one before it
+  w.downPressed();
+  bool askOk = w.dockAsked && w.leftTo == -1;
+  w.dockEntry();
+  snprintf(what, sizeof what, "card (battFullV %.2f): DOWN is [OPEN DOCK]: the face stays, the dock opens, charge saver on", bfv);
+  check(askOk && w.inDocked && w.radioStarts == 1 && WiFi.lastSleep && !w.dockAsked, what);
+  reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+  dispMode = 5;
+  w.heldLong = true; w.upPressed(); w.heldLong = false; w.upPressed();
+  snprintf(what, sizeof what, "card (battFullV %.2f): UP does nothing there, short or held (no face change, no fetch)", bfv);
+  check(w.leftTo == -1 && !w.forceFetch && !w.fetchPending && !w.dockAsked, what);
+  reset(bfv); cellV = 3.80f; wake(); usbIn = true; heldButton = true; wake();
+  w.dockEntry();
+  snprintf(what, sizeof what, "card (battFullV %.2f): a button held at plug-in still forces the dock", bfv);
+  check(w.inDocked && w.radioStarts == 1, what);
+  reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+  w.dockEntry();
+  snprintf(what, sizeof what, "card (battFullV %.2f): no button, no ask, UNKNOWN: no dock", bfv);
+  check(!w.inDocked && w.radioStarts == 0, what);
+  // off the cable, and on JOE: the buttons are the face's
+  reset(bfv); cellV = 3.80f; wake();
+  dispMode = 5; w.downPressed();
+  bool cellDown = (w.leftTo == 4 && !w.dockAsked);
+  w.leftTo = -1; w.upPressed();
+  bool cellUp = (w.leftTo == 6);
+  reset(bfv); usbIn = true; dispMode = M_JOE; wake(); w.downPressed();
+  bool joeDown = (w.leftTo == M_JOE - 1 && !w.dockAsked);
+  snprintf(what, sizeof what, "card (battFullV %.2f): on the cell DOWN and UP change the face; on JOE (no card) too", bfv);
+  check(cellDown && cellUp && joeDown, what);
+#endif
+}
+
 int main() {
+  for (float bfv : { 3.92f, 4.20f }) { cardPath(bfv); }
   for (float bfv : { 3.92f, 4.20f }) { dockUnplug(bfv); }
   for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); noRenderReplug(bfv); unsettledStop(bfv);
                                        fromFull(bfv); cableMidReading(bfv); }
@@ -602,7 +812,9 @@ fails = subprocess.run([str(exe)]).returncode
 # held while plugging in. Checked in the sketch's own dockedLoop().
 dock = extract("  void dockedLoop() {")
 checks = []
-force = dock.find("bool force = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||")
+force = dock.find("bool force = (dockAsked ||\n                  digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||")
+if force < 0:                           # before the card: a held button only
+    force = dock.find("bool force = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||")
 gate = dock.find("if (!force && chargeState() != CS_FULL) {")
 checks.append((force >= 0 and gate > force, "dock: a held button forces it; otherwise it waits for CS_FULL"))
 checks.append(("chargeState() != 2" not in dock and "chargeState() == 2" not in dock,
@@ -620,6 +832,34 @@ checks.append(("strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX" in about,
                "About: the temperature only where the line still fits"))
 checks.append(('strcpy(tag, "CHG")' not in src and "strcpy(tag, chargeTag(chargeState()));" in src,
                "tag: CHG only via chargeTag(), never on any cable"))
+# The charging card in the face and the buttons (Dec 18)
+if CARD:
+    body = extract("  void drawFaceBody() {")
+    checks.append(("const bool card = chargeCardUp();" in body and "    if (card) drawChargeCard();\n    else {" in body and
+                   "if (!card && dispMode == M_WALT && walletView > 0) {" in body,
+                   "face: on the cable with the dock closed the card stands in for the body and the QR views"))
+    checks.append(("const int8_t shownMode = card ? DRAWN_CARD : dispMode;" in body and
+                   "(drawnMode == DRAWN_CARD) != card)\n      restExitFull = true;" in body,
+                   "face: the card going up or coming down is a full refresh"))
+    checks.append((body.rstrip().endswith("dockAsked = false;                 // DOWN's ask, taken or not, ends here\n  }") or
+                   "    dockAsked = false;                 // DOWN's ask, taken or not, ends here\n  }" in body + "\n  }",
+                   "face: DOWN's dock ask ends with the draw, taken or not"))
+    back = extract("  bool backPressed() {")
+    checks.append((back.split("\n")[1].strip() == "if (chargeCardUp()) return false;  // the charging card: nothing to cycle",
+                   "buttons: BACK does nothing on the card, first thing"))
+    hbp = extract("  void handleButtonPress() override {")
+    checks.append(("chargeCardUp" not in hbp and "dockAsked" not in hbp and
+                   hbp.count("if (menuHoldClean()) { RTC.read(currentTime); showWatchFace(true); }") == 2 and
+                   "else openMenu();" in hbp,
+                   "buttons: MENU is untouched (the card is decided in the face's own handlers)"))
+    about = extract("  void myShowAbout() {")
+    checks.append(('} else if (cs == CS_UNKNOWN) {' in about and 'display.printf("On battery %d%%", p);' in about,
+                   "About: UNKNOWN shows On battery NN%, not a Batt line"))
+    loop = extract("  void dockedLoop() {")
+    checks.append(("bool faceNow = (drawnMode == DRAWN_CARD);" in loop and "bool redraw = faceNow; faceNow = false;" in loop,
+                   "dock: opened from the card, the face replaces it on the first pass"))
+else:
+    checks.append((False, "card: there is no charging card"))
 # Every observed disconnect ends the plug-in in one place
 checks.append(("      cableGone();\n" in extract("  int chargeState() {") and
                "    cableGone();" in dock[dock.index('[dock] exit (usb removed)'):],
