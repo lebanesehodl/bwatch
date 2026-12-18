@@ -413,7 +413,8 @@ footer a{color:var(--ink)}
     <div class="state"><b>FTCH</b><span>You asked for a refresh and the radio is out.</span></div>
     <div class="state"><b>SCAN</b><span>Walking the wallet's addresses.</span></div>
     <div class="state"><b>DOCK</b><span>On the charger and streaming in real time.</span></div>
-    <div class="state"><b>CHG</b><span>Charging, and asleep on purpose so it fills faster.</span></div>
+    <div class="state"><b>CHG</b><span>The charger reports it is charging, and the watch sleeps so it fills faster.</span></div>
+    <div class="state"><b>USB</b><span>On the cable, and the charger is not reporting charging. It may still be charging, be finished, or be unable to say. Open DOCK by hand unless the charger reports FULL and opens it automatically.</span></div>
     <div class="state"><b>TRVL</b><span>Nothing on screen is now. See chapter 05.</span></div>
     <div class="state"><b>DEMO</b><span>No data yet. Set up WiFi.</span></div>
   </div>
@@ -491,8 +492,10 @@ footer a{color:var(--ink)}
   <div class="two">
     <ol class="steps">
       <li><b>Charge it first</b>
-        <span>Plug in and leave it. Below 95% the watch declines the live dock and sleeps so
-        the charger's whole output reaches the cell. The corner reads CHG.</span></li>
+        <span>Plug in and leave it. The watch sleeps so the charger's whole output reaches the
+        cell. The corner reads CHG while the charger reports charging, USB when it cannot say.
+        DOCK opens on its own only when the charger reports it has finished. To open it sooner,
+        hold a button while you plug in.</span></li>
       <li><b>MENU → Setup WiFi</b>
         <span>Join the network the watch advertises, then pick yours from the list. It holds
         three networks — add your phone's hotspot as one of them.</span></li>
@@ -502,8 +505,9 @@ footer a{color:var(--ink)}
       <li><b>MENU → Set Timezone</b>
         <span>Pick a city. The clock itself re-anchors to network time every six hours.</span></li>
       <li><b>Calibrate the battery, once</b>
-        <span>Fully charged, open About and hold UP until it buzzes. The watch learns what
-        full reads on its own board.</span></li>
+        <span>Once the charger has reported FULL, open About and hold UP until it buzzes. The
+        watch learns what full reads on its own board. If yours only ever shows USB, skip this
+        step: calibrating at an unknown charge teaches it a wrong full.</span></li>
     </ol>
 
     <div>
