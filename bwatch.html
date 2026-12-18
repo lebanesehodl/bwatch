@@ -492,7 +492,8 @@ nav .div{color:var(--orange);font-weight:400}
       with the power off.</dd>
     <dt>Platform</dt><dd>Watchy by SQFMI, open hardware. ESP32-S3, WiFi, RTC, accelerometer.</dd>
     <dt>Timekeeping</dt><dd>RTC disciplined by NTP every six hours. Block height is the fetched height until that data has gone stale.</dd>
-    <dt>Haptics</dt><dd>One buzz when it sees the chain advance (on out of the box; Haptics &rsaquo; Block turns it off), however many blocks it missed since the last look. Two quick pulses for a $1,000 rise, one long for a fall.</dd>
+    <dt>Haptics</dt><dd>One buzz when it sees the chain advance (on out of the box; Haptics &rsaquo; Block turns it off), however many blocks it missed since the last look.</dd>
+    <dt>Alarms</dt><dd>A block height, a fee level, and three price alerts. TARGET rings once at a price you name. 24H rings when the rolling day's change reaches &plusmn;X %. STEP buzzes at every move of $N or X % since its last buzz: two quick pulses for a rise, one long for a fall, on at $1,000 out of the box. Each looks only at a fresh dollar price, never an old one. The manual has the schedule.</dd>
     <dt>Battery</dt><dd>Multi-day on the wrist, deep sleep between minutes. Always awake when docked.</dd>
     <dt>Data</dt><dd>mempool.space, blockstream.info, Coinbase market data, alternative.me —
       or your own node.</dd>
