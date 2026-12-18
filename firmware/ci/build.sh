@@ -75,6 +75,23 @@ watchy="$libs/Watchy/src"
   -c "$here/case_temp_test.cpp" -o "$tmp/case_temp_test.o"
 "$cxx" -o "$tmp/case_temp_test" "$tmp/case_temp_test.o" "$tmp/bma4.o"
 "$tmp/case_temp_test"
+# The price alerts (price_alarm.h) and the event queue they put their cards
+# on (event_queue.h): plain C++, no Arduino, no driver.
+for t in price_alarm event_queue; do
+  "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+    "$here/${t}_test.cpp" -o "$tmp/${t}_test"
+  "$tmp/${t}_test"
+done
+# What the price alerts may believe: the Coinbase answers, through the
+# pinned ArduinoJson (price_input.h), hostile and cut-off ones included.
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
+  "$here/price_input_test.cpp" -o "$tmp/price_input_test"
+"$tmp/price_input_test"
+# The sketch's own price path (readRates, fetchCandles, priceObserved, taken
+# out of the .ino unchanged) in the periodic fetch's and the dock's real
+# order: one observation publishes PRC's 24H pair and judges the alerts.
+CXX="$cxx" python3 "$here/price_path_test.py" "$sketch/BitcoinChronograph.ino" \
+  "$libs/ArduinoJson/src" "$sketch" "$tmp/price_path"
 
 arduino-cli compile \
   --fqbn "$FQBN" \
