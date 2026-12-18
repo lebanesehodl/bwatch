@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Host test for the brownout hold on the button path, run by build.sh.
+
+The sketch's own handleButtonPress(), openMenu(), dispatchMenu() and
+mySyncNTP() are extracted from BitcoinChronograph.ino unchanged and compiled
+against stubs for I/O, drawing, the clock and the Wi-Fi join (which counts
+its calls). RTC state is kept as a deep-sleep button wake keeps it. The
+harness follows Bitcoin's review of PR #45 at bfa32f0 (button_bypass.py):
+there, MENU -> Settings -> Sync NTP started the radio during a brownout rest.
+
+  rest_path_test.py <BitcoinChronograph.ino> <sketch dir> <work dir> [c++]
+
+Exit status: the number of failed checks.
+"""
+import pathlib
+import subprocess
+import sys
+
+ino, sketch, work = (pathlib.Path(a) for a in sys.argv[1:4])
+cxx = sys.argv[4] if len(sys.argv) > 4 else "c++"
+src = ino.read_text()
+
+
+def extract(sig):
+    p = src.index(sig)
+    q = src.index("\n  }", p) + len("\n  }")
+    return src[p:q].replace(" override", "")
+
+
+methods = "\n".join(extract(s) for s in [
+    "  void openMenu() {", "  void dispatchMenu() {", "  void mySyncNTP() {",
+    "  void handleButtonPress() override {"])
+
+pre = r'''
+#include <cstdint>
+#include <cstdio>
+#include "rest_guard.h"
+enum { WATCHFACE_STATE, MAIN_MENU_STATE, APP_STATE, REST_NONE=0, M_WALT=7,
+       MENU_BTN_PIN=1,BACK_BTN_PIN=2,UP_BTN_PIN=3,DOWN_BTN_PIN=4,
+       MENU_BTN_MASK=1,BACK_BTN_MASK=2,UP_BTN_MASK=4,DOWN_BTN_MASK=8,
+       ACC_INT_MASK=16,BTN_PIN_MASK=15,BTN_ACTIVE=0,INPUT=0,INPUT_PULLUP=1,
+       PRESS_GRACE_MIN=5,OPT_HAPTICS=0,OPT_BATTERY=1,OPT_PRIVACY=2,
+       WAL_DWELL_MS=3000,WIFI_OFF=0,MAIN_LEN=6 };
+static unsigned long timeMs;
+unsigned long millis() { return timeMs += 1000; }
+void delay(unsigned long n) { timeMs += n; }
+int digitalRead(int) { return 1; }
+void pinMode(int, int) {}
+void btStop() {}
+static uint64_t wakeMask = MENU_BTN_MASK;
+uint64_t esp_sleep_get_ext1_wakeup_status() { return wakeMask; }
+struct Time { int Hour = 1, Minute = 0; };
+struct RTCType { void read(Time&) {} } RTC;
+struct Display { void setFullWindow(){} void fillScreen(int){} void setFont(int*){}
+  void setTextColor(int){} void setCursor(int,int){} void display(bool){}
+  void println(const char*){} void print(const char*){} } display;
+struct WiFiType { void mode(int){} } WiFi;
+struct SerialType { void println(const char*){} } Serial;
+static int FreeMonoBold9pt7b;
+struct Watch {
+  uint8_t resting = RESTING_NO, coldLowVolt = 0;
+  int guiState = WATCHFACE_STATE, menuLevel = 0, menuIndex = 0, restState = REST_NONE;
+  int evQueue = 0, evShown = 0, dispMode = 0, walletView = 0;
+  bool shipMode = false, buttonWake = false, pressRun = false, fetchPending = false,
+       restExitFull = false, cleanNext = false, haveWallet = false, walletDwell = false;
+  unsigned wakeMin = 0, awakeTill = 0, stillRun = 0, lastWalletMin = 0, lastNtpWake = 0;
+  int menus = 0, radioStarts = 0, faces = 0, charger = 0;
+  Time currentTime;
+  int chargeState() { return charger; }
+  void sanitizeState() {}
+  bool heldFor(int, unsigned long) { return false; }
+  void shipSleep(){} void leaveShipMode(const char*){} void waitAllRelease(){}
+  void bootGenesis(){} void firstStartWifi(){} void showFaceFull(){ ++faces; }
+  int catchUpWakeClock(){ return 0; }
+  void shakeClear(){} void endRest(const char*){}
+  bool maybeDateCard(){ return false; } bool qrOnGlass(){ return false; }
+  void showWatchFace(bool){ ++faces; } void dismissEvent(){}
+  bool menuHoldClean(){ return false; } void backPressed(){} void upPressed(){} void downPressed(){}
+  bool menuBack(){ return false; } void menuStep(int){} void waitRelease(int){}
+  bool radioBackedOff(){ return false; } uint32_t walletEveryMin(){ return 15; }
+  void alarmsScreen(){} void timeTravel(){} void setupWallet(){}
+  void myShowAbout(){} void facesScreen(){} void currencyScreen(){}
+  void themeScreen(){} void hourWindowScreen(int){} void optionsScreen(int){}
+  void birthdaysScreen(){} void setTime(){} void showTimezone(){}
+  void mySetupWifi(){} void showNetworks(){} void startScreenScreen(){} void shipModeScreen(){}
+  void myShowMenu(int, bool){ ++menus; guiState = MAIN_MENU_STATE; }
+  int levelPos(){ return 4; } int bg(){ return 0; } int fg(){ return 1; }
+  bool myConnectWiFi(){ ++radioStarts; return false; }
+  bool syncNTP(){ return false; }
+'''
+
+post = r'''
+};
+static int fails = 0, checks = 0;
+static void check(bool ok, const char *what) {
+  checks++;
+  if (!ok) { fails++; std::printf("FAIL %s\n", what); }
+}
+// MENU from the face, then Settings, then Sync NTP: three button wakes
+static void syncNtpByMenu(Watch &w) {
+  w.handleButtonPress();
+  w.menuIndex = 4; w.handleButtonPress();
+  w.menuIndex = 2; w.handleButtonPress();
+}
+int main() {
+  {
+    Watch w; w.resting = RESTING_BROWNOUT;
+    syncNtpByMenu(w);
+    std::printf("  brownout rest, no charger: menus %d, radio %d, rest %u\n",
+                w.menus, w.radioStarts, w.resting);
+    check(w.menus == 0 && w.guiState == WATCHFACE_STATE,
+          "brownout rest, no charger: MENU opens nothing");
+    check(w.radioStarts == 0, "brownout rest, no charger: Settings > Sync NTP starts no radio");
+    check(w.faces == 0, "brownout rest, no charger: nothing is drawn over the resting screen");
+    check(w.resting == RESTING_BROWNOUT, "brownout rest, no charger: the rest holds");
+    check(!w.buttonWake && !w.pressRun && w.awakeTill == 0,
+          "brownout rest, no charger: the press changes no wake state");
+    wakeMask = ACC_INT_MASK;                       // a shake, not a button
+    w.handleButtonPress();
+    check(w.faces == 0 && w.menus == 0, "brownout rest, no charger: a shake does nothing either");
+    wakeMask = MENU_BTN_MASK;
+  }
+  {
+    Watch w; w.resting = RESTING_BROWNOUT; w.charger = 1;
+    syncNtpByMenu(w);
+    std::printf("  brownout rest, on the charger: menus %d, radio %d\n", w.menus, w.radioStarts);
+    check(w.menus >= 1 && w.guiState != WATCHFACE_STATE,
+          "brownout rest, on the charger: MENU opens the menu");
+    check(w.radioStarts == 1, "brownout rest, on the charger: Sync NTP starts the radio");
+  }
+  {
+    Watch w; w.resting = RESTING_FLAT;
+    syncNtpByMenu(w);
+    check(w.menus >= 1 && w.radioStarts == 1,
+          "flat-cell rest: the buttons behave as before (not held)");
+  }
+  {
+    Watch w;
+    syncNtpByMenu(w);
+    check(w.menus >= 1 && w.radioStarts == 1, "no rest: MENU > Settings > Sync NTP as before");
+  }
+  std::printf("rest_path_test: %d checks, %d failed\n", checks, fails);
+  return fails;
+}
+'''
+
+work.mkdir(parents=True, exist_ok=True)
+cpp = work / "rest_path_test.cpp"
+cpp.write_text(pre + methods + post)
+exe = work / "rest_path_test"
+subprocess.run([cxx, "-std=c++11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                "-I", str(sketch), str(cpp), "-o", str(exe)], check=True)
+sys.exit(subprocess.run([str(exe)]).returncode)

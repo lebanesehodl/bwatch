@@ -7997,6 +7997,9 @@ public:
     }
     if (!prePaint) menuOnGlass = false;
   }
+  // this run's brownout reset, until the out-of-charge check has acted on
+  // it (rest_guard.h). Not RTC: every wake starts a new run.
+  bool brownoutAsked = false, brownoutPending = false;
   void drawFaceBody() {
     sanitizeState();
     if (shipMode) {                     // USB in: out of the box. Anything else
@@ -8015,9 +8018,12 @@ public:
     // (Dec 18: a boot loop at WIFI SEARCHING until the cell was flat).
     // The decision and its cases: rest_guard.h.
     {
+      if (!brownoutAsked) {             // once per run: the reason holds
+        brownoutAsked = true;           // for all of it (rest_guard.h)
+        brownoutPending = esp_reset_reason() == ESP_RST_BROWNOUT;
+      }
       int g = restGuard(resting, coldLowVolt, chargeState() != 0,
-                        esp_reset_reason() == ESP_RST_BROWNOUT,
-                        tempMode == TEMP_COLD,
+                        brownoutPending, tempMode == TEMP_COLD,
                         [this]() { return battVoltsTrue(); });
       if (g == RG_PAINT) {
         if (resting == RESTING_BROWNOUT)
@@ -12659,6 +12665,16 @@ public:
       guiState = WATCHFACE_STATE;
       RTC.read(currentTime);
       showFaceFull();
+      return;
+    }
+    // A brownout rest holds the buttons too, before anything a press could
+    // start: a menu over CHARGE TO RESUME, a haptic, the radio (rest_guard.h)
+    if (restHoldsButtons(resting, chargeState() != 0)) {
+      pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
+      pinMode(UP_BTN_PIN, BTN_ACTIVE ? INPUT : INPUT_PULLUP);
+      pinMode(DOWN_BTN_PIN, INPUT);
+      waitAllRelease();                // or the held button wakes it again
+      Serial.println("[batt] brownout rest: the press waits for a charger");
       return;
     }
     wakeMin += catchUpWakeClock();     // a press can cut a long sleep short

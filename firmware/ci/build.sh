@@ -80,6 +80,10 @@ watchy="$libs/Watchy/src"
 "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
   "$here/rest_guard_test.cpp" -o "$tmp/rest_guard_test"
 "$tmp/rest_guard_test" "$sketch/BitcoinChronograph.ino"
+# and the same hold on the button path: the sketch's own handleButtonPress()
+# and menu code, extracted and run against stubs
+python3 "$here/rest_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/rest_path" "$cxx"
 
 arduino-cli compile \
   --fqbn "$FQBN" \
