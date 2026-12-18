@@ -378,9 +378,39 @@ footer a{color:var(--ink)}
         <b>BACK</b> clears it, and so do MENU and DOWN. Nothing replays by itself, and the press
         that wakes the watch from rest only wakes it. A cleared card is gone: the watch keeps no
         archive, and a replay fetches nothing.</p>
-        <p>Payment, fee, block and confirmation alerts, and the age card, have no replay; any
+        <p>Payment, fee, price, block and confirmation alerts, and the age card, have no replay; any
         button clears them. If two cards are waiting they come one at a time, and a card is
         cleared only after it has been shown.</p>
+      </div>
+
+      <div class="note">
+        <div class="eyebrow">Price alerts</div>
+        <p>MENU &rarr; Alarms &rarr; <span class="mono">PRICE</span> holds three. They answer
+        different questions.</p>
+        <p><b>TARGET</b> is a whole-dollar price, above or below. It rings once, at the first
+        fresh price at or past it, then turns itself off. Set it when the price is already past
+        it and it rings at the next fresh price.</p>
+        <p><b>24H</b> is the rolling day: the same figure PRC shows as 24H %. It rings when the
+        day's change reaches +X % or &minus;X %. It rings again in that direction only once the
+        change is back inside half of X. A 5 % alert that rang on the way up re-arms below
+        +2.5 %. Setting it starts it fresh, so a day already up 6 % when you set 5 % is not news.
+        Until the watch holds a full day of prices the row reads
+        <span class="mono">NO FULL DAY OF PRICES YET</span> and 24H stays quiet.</p>
+        <p><b>STEP</b> is the move since the last STEP buzz, in dollars or percent. After each
+        buzz it measures from the price that caused it, so it repeats: a 2 % step buzzes at
+        every further 2 %. Two quick pulses for a rise, one long for a fall. It is on at $1,000
+        out of the box.</p>
+        <p>TARGET and 24H also put a card on the glass, and the bell beside the corner tag shows
+        that one is armed. STEP has no card and never lights the bell.</p>
+        <p><b>When they are checked.</b> Only when a fresh Coinbase price in dollars has just
+        arrived. An old price, a failed fetch or a price in another currency is never checked.
+        On the wrist that means each fetch: about every fifteen minutes on Live, thirty on
+        Balanced, sixty on Saver, and no more often than every forty-five once the watch has
+        been still a while. Rest and night hours fetch nothing, so they check nothing. In the
+        cold, routine fetching waits; hold UP and it fetches anyway. Docked and fully charged,
+        a price comes every minute. While it is still charging, every five.</p>
+        <p>Settings survive deep sleep and an update flash. A full flash erases them, by
+        design.</p>
       </div>
     </div>
   </div>
