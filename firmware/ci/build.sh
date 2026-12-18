@@ -100,6 +100,12 @@ cc="${CC:-cc}"
   -o "$tmp/battery_latch_test" "$here/battery_latch_test.cpp"
 "$tmp/battery_latch_test"
 
+# TEST IMAGE ONLY: the boot-loop diagnostics (boot_diag.h), and where the
+# sketch sets each stage
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+  -o "$tmp/boot_diag_test" "$here/boot_diag_test.cpp"
+"$tmp/boot_diag_test" "$sketch/BitcoinChronograph.ino"
+
 # And JOE's weather (weather.h): Open-Meteo's own answer read through the
 # pinned ArduinoJson, the answers it must refuse, the HTTP framing, the
 # bounded read, the place, the request, when it may try. Then the roots its

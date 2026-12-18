@@ -36,6 +36,7 @@
 #include <Bitcoin.h>            // uBitcoin: watch-only address derivation
 #include <Hash.h>               // uBitcoin: doubleSha, for the genesis boot
 #include "case_temp.h"          // the case temperature and its modes
+#include "boot_diag.h"          // TEST IMAGE ONLY: the boot-loop diagnostics
 #include "battery_latch.h"      // the battery figure on the cell
 #include "steps_today.h"        // JOE's steps: the accelerometer's count, by day
 #include "moon.h"               // JOE's moon: its age, worked out on the watch
@@ -478,6 +479,11 @@ static const char FW_ID[] = "FW DEV";
 #define RTC_LAYOUT_MAGIC 0xB17C0157
 #define PARTIALS_BEFORE_FULL 30   // minute ticks between full face refreshes
 RTC_DATA_ATTR uint32_t rtcMagic     = 0;
+// TEST IMAGE ONLY (boot_diag.h): the stage this run has reached. No-init:
+// its section sits after every RTC_DATA_ATTR one, so no variable above moves
+// (the layout and its magic are unchanged), and a reset does not reload it.
+RTC_NOINIT_ATTR uint32_t diagStage;
+static inline void diagMark(uint8_t s) { diagStage = diagWord(s, diagRunOf(diagStage)); }
 RTC_DATA_ATTR int      dispMode     = 0;
 RTC_DATA_ATTR int      themeMode     = 0;   // 0 LIGHT, 1 DARK, 2 AUTO
                                              // (AUTO: dark 20:00-07:00
@@ -1102,8 +1108,17 @@ public:
     strncpy(fastSsid, WiFi.SSID().c_str(), 32); fastSsid[32] = 0;
   }
 
-  // roaming connect: home, office, phone hotspot — whichever answers
+  // TEST IMAGE ONLY: the stage markers around every join (boot_diag.h). The
+  // join itself is untouched, below.
   bool myConnectWiFi() {
+    diagMark(DG_WIFI_IN);
+    bool ok = myConnectWiFiInner();
+    diagMark(ok ? DG_WIFI_OK : DG_WIFI_FAIL);
+    return ok;
+  }
+
+  // roaming connect: home, office, phone hotspot — whichever answers
+  bool myConnectWiFiInner() {
     if (WiFi.status() == WL_CONNECTED) return true;
     loadPrefs();
     WiFiMulti multi;
@@ -1578,6 +1593,9 @@ public:
       return false;
     }
     syncStep(SY_WIFI, WiFi.SSID().substring(0, 18).c_str(), 1);
+    if (syncOn) diagMark(DG_SYNC_SHOWN);   // TEST IMAGE ONLY (boot_diag.h):
+                                       // only when the sync screen is up, so
+                                       // that step really drew (Bitcoin)
     syncStep(SY_TIME, "NTP", 0);
     // the radio is already on: re-anchor the clock every ~6 h. costs one
     // udp round trip and removes RTC drift permanently
@@ -2248,6 +2266,7 @@ public:
     if (pressRun && failCount > 0 && !forceFetch) due = false;
     if (due && (forceFetch || wakeMin >= nextTryWake)) {
       bool fok = fetchAll();
+      diagMark(DG_FETCHED);            // TEST IMAGE ONLY (boot_diag.h)
       syncEnd(fok && blockHeight > 0);
       if (fok) {
         lastFetchMin = wakeMin;
@@ -8369,6 +8388,8 @@ public:
     drawDepth++;
     drawFaceBody();
     drawDepth--;
+    if (drawDepth == 0) diagMark(DG_BODY);    // TEST IMAGE ONLY (boot_diag.h):
+                                              // the closing refresh is still to come
     esp_sleep_wakeup_cause_t why = esp_sleep_get_wakeup_cause();
     if (libTick && !prePaint &&
         (why == ESP_SLEEP_WAKEUP_TIMER || why == ESP_SLEEP_WAKEUP_EXT0)) {
@@ -8377,8 +8398,11 @@ public:
       // exactly as it would have right after it.
       bool full = fullArmed || menuOnGlass;
       fullArmed = false; menuOnGlass = false;
-      if (full) displayFull();
-      else if (!justFull) partialSync();   // a rest face may have gone full
+      // TEST IMAGE ONLY (boot_diag.h): SENT only where a closing refresh is
+      // actually sent. When the body already sent a full (justFull), none is,
+      // and the last marker stays BODY.
+      if (full) { displayFull(); diagMark(DG_SENT); }
+      else if (!justFull) { partialSync(); diagMark(DG_SENT); }   // a rest face may have gone full
       Serial.flush();
       deepSleep();
     }
@@ -10685,6 +10709,86 @@ public:
   }
 
   // dump the log: hold DOWN on the About screen
+  // ---- TEST IMAGE ONLY: the boot-loop diagnostics (boot_diag.h) ----
+  // First thing in setup(), every wake: take the marker the last run left,
+  // start this run's, and on a true boot write one line to flash (bounded:
+  // boot_diag.h). Nothing here touches the radio or the panel. It is not
+  // free: a true boot adds one ADC sample and, while the run of boots is
+  // short, one NVS blob write (the boot already writes bootLast, bootFw and
+  // vlog); every wake adds a few RTC writes.
+  void diagBoot() {
+    esp_reset_reason_t r = esp_reset_reason();
+    DiagBoot b = diagOnWake(diagStage, (uint8_t)r);
+    diagStage = b.word;
+    if (r == ESP_RST_DEEPSLEEP) return;
+    float v = rawVolts();                  // one sample: as unloaded as it gets
+    Serial.begin(115200);
+    Serial.printf("[diag] true boot, run %u: reset %s, last marker %s, %.2fV raw%s\n",
+                  b.run, diagRstName((uint8_t)r), diagStageName(b.prev), v,
+                  b.write ? "" : " (not written: a long run)");
+    if (!b.write) return;
+    DiagRing g;
+    memset(&g, 0, sizeof g);
+    Preferences p;
+    p.begin("bwdiag", false);              // its own namespace: no setting moves
+    if (p.getBytesLength("ring") == sizeof g) p.getBytes("ring", &g, sizeof g);
+    if (!diagWorthWriting(g, b)) {         // a long run of marker-less boots
+      p.end();
+      Serial.println("[diag] not written: the ring already holds a run of boots without a marker");
+      return;
+    }
+    diagAppend(g, (uint8_t)r, b.prev, v, b.run);
+    p.putBytes("ring", &g, sizeof g);      // a failed write is lost, no retry
+    p.end();
+  }
+
+  // About, hold DOWN: the newest boots and the newest voltage samples, raw
+  // as stored. The sample labels in dumpVlog() assume an hour apart; a boot
+  // loop logs one per boot, seconds apart, so here they are only in order.
+  void diagScreen() {
+    DiagRing g;
+    memset(&g, 0, sizeof g);
+    Preferences p;
+    p.begin("bwdiag", true);
+    if (p.getBytesLength("ring") == sizeof g) p.getBytes("ring", &g, sizeof g);
+    p.end();
+    display.setFullWindow();
+    display.fillScreen(bg());
+    display.setTextColor(fg());
+    display.setFont(NULL);
+    display.setTextSize(1);
+    int y = 1;
+    display.setCursor(0, y);
+    display.printf("BOOT LOG, %lu LINES", (unsigned long)g.count);
+    y += 10;
+    display.setCursor(0, y);
+    display.print("RESET    LAST    RAW V RUN");
+    y += 10;
+    const uint8_t *e;
+    for (int k = 0; k < DIAG_N && diagNewest(g, k, &e); k++) {
+      display.setCursor(0, y);
+      display.printf("%-8s %-7s %.2f %4u", diagRstName(e[0]),
+                     diagStageName(e[1]), e[2] / 50.0f, e[3]);
+      y += 9;
+    }
+    if (g.count == 0) { display.setCursor(0, y); display.print("(no true boot yet)"); y += 9; }
+    y += 3;
+    display.setCursor(0, y);
+    display.print("VLOG RAW V, NEWEST FIRST");
+    y += 10;
+    int col = 0;
+    for (int i = 1; i <= VLOG_N && y <= 191; i++) {
+      uint8_t x = vlog[(vlogIdx + VLOG_N - i) % VLOG_N];
+      if (x == 0) break;                   // the start of the log
+      display.setCursor(col * 33, y);
+      if (x == VLOG_CHG) display.print("CHG");
+      else display.printf("%.2f", x / 50.0f);
+      if (++col == 6) { col = 0; y += 9; }
+    }
+    display.display(true);
+    Serial.println("[diag] boot log on the glass");
+  }
+
   void dumpVlog() {
     Serial.printf("[vlog] lowest true reading ever: %.3fV at wake %lu%s%s\n",
                   minVoltSeen, (unsigned long)minVoltWake,
@@ -12503,7 +12607,12 @@ public:
       if (p == DOWN_BTN_PIN) {
         if (heldFor(DOWN_BTN_PIN, 700)) {
           dumpVlog(); buzz(30, 2); waitAllRelease();
-          continue;
+          // TEST IMAGE ONLY: the same, and the boot log, on the glass:
+          // this build's Serial is UART0, which the USB cable does not reach
+          diagScreen();
+          waitForPress(60000); waitAllRelease();
+          myShowAbout();
+          return;
         }
       #if DISPLAY_LAB
         // a short press: the display lab
@@ -13342,5 +13451,8 @@ watchySettings settings{
 };
 
 BitcoinChrono watchy(settings);
-void setup() { Watchy::display.epd2.setBusyCallback(bwBusy); watchy.init(); }
+void setup() {
+  watchy.diagBoot();      // TEST IMAGE ONLY (boot_diag.h): before anything else
+  Watchy::display.epd2.setBusyCallback(bwBusy); watchy.init();
+}
 void loop() {}
