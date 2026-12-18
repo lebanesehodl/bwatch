@@ -483,7 +483,7 @@ RTC_DATA_ATTR uint32_t rtcMagic     = 0;
 // its section sits after every RTC_DATA_ATTR one, so no variable above moves
 // (the layout and its magic are unchanged), and a reset does not reload it.
 RTC_NOINIT_ATTR uint32_t diagStage;
-static inline void diagMark(uint8_t s) { diagStage = diagWord(s); }
+static inline void diagMark(uint8_t s) { diagStage = diagWord(s, diagRunOf(diagStage)); }
 RTC_DATA_ATTR int      dispMode     = 0;
 RTC_DATA_ATTR int      themeMode     = 0;   // 0 LIGHT, 1 DARK, 2 AUTO
                                              // (AUTO: dark 20:00-07:00
@@ -10704,28 +10704,31 @@ public:
 
   // dump the log: hold DOWN on the About screen
   // ---- TEST IMAGE ONLY: the boot-loop diagnostics (boot_diag.h) ----
-  // First thing in setup(), every wake: note the stage the last run reached,
-  // mark this one begun, and on a true boot write one line to flash. Nothing
-  // here touches the radio or the panel. The flash write is one blob, on a
-  // true boot only (the boot already writes bootLast, bootFw and vlog).
+  // First thing in setup(), every wake: take the marker the last run left,
+  // start this run's, and on a true boot write one line to flash (bounded:
+  // boot_diag.h). Nothing here touches the radio or the panel. It is not
+  // free: a true boot adds one ADC sample and, while the run of boots is
+  // short, one NVS blob write (the boot already writes bootLast, bootFw and
+  // vlog); every wake adds a few RTC writes.
   void diagBoot() {
-    uint8_t prev = diagPrevStage(diagStage);
-    diagMark(DG_WAKE);
     esp_reset_reason_t r = esp_reset_reason();
+    DiagBoot b = diagOnWake(diagStage, (uint8_t)r);
+    diagStage = b.word;
     if (r == ESP_RST_DEEPSLEEP) return;
     float v = rawVolts();                  // one sample: as unloaded as it gets
+    Serial.begin(115200);
+    Serial.printf("[diag] true boot, run %u: reset %s, last marker %s, %.2fV raw%s\n",
+                  b.run, diagRstName((uint8_t)r), diagStageName(b.prev), v,
+                  b.write ? "" : " (not written: a long run)");
+    if (!b.write) return;
     DiagRing g;
     memset(&g, 0, sizeof g);
     Preferences p;
     p.begin("bwdiag", false);              // its own namespace: no setting moves
     if (p.getBytesLength("ring") == sizeof g) p.getBytes("ring", &g, sizeof g);
-    diagAppend(g, (uint8_t)r, prev, v);
-    p.putBytes("ring", &g, sizeof g);
+    diagAppend(g, (uint8_t)r, b.prev, v, b.run);
+    p.putBytes("ring", &g, sizeof g);      // a failed write is lost, no retry
     p.end();
-    Serial.begin(115200);
-    Serial.printf("[diag] boot %lu: reset %s, last run reached %s, %.2fV raw\n",
-                  (unsigned long)g.count, diagRstName((uint8_t)r),
-                  diagStageName(prev), v);
   }
 
   // About, hold DOWN: the newest boots and the newest voltage samples, raw
@@ -10745,27 +10748,31 @@ public:
     display.setTextSize(1);
     int y = 1;
     display.setCursor(0, y);
-    display.printf("BOOTS %lu, NEWEST FIRST", (unsigned long)g.count);
+    display.printf("BOOT LOG, %lu LINES", (unsigned long)g.count);
+    y += 10;
+    display.setCursor(0, y);
+    display.print("RESET    LAST    RAW V RUN");
     y += 10;
     const uint8_t *e;
     for (int k = 0; k < DIAG_N && diagNewest(g, k, &e); k++) {
       display.setCursor(0, y);
-      display.printf("%-8s after %-7s %.2fV", diagRstName(e[0]),
-                     diagStageName(e[1]), e[2] / 50.0f);
+      display.printf("%-8s %-7s %.2f %4u", diagRstName(e[0]),
+                     diagStageName(e[1]), e[2] / 50.0f, e[3]);
       y += 9;
     }
+    if (g.count == 0) { display.setCursor(0, y); display.print("(no true boot yet)"); y += 9; }
     y += 3;
     display.setCursor(0, y);
     display.print("VLOG RAW V, NEWEST FIRST");
     y += 10;
-    int col = 0, rows = 0;
-    for (int i = 1; i <= VLOG_N && rows < 6; i++) {
+    int col = 0;
+    for (int i = 1; i <= VLOG_N && y <= 191; i++) {
       uint8_t x = vlog[(vlogIdx + VLOG_N - i) % VLOG_N];
       if (x == 0) break;                   // the start of the log
       display.setCursor(col * 33, y);
       if (x == VLOG_CHG) display.print("CHG");
       else display.printf("%.2f", x / 50.0f);
-      if (++col == 6) { col = 0; rows++; y += 9; }
+      if (++col == 6) { col = 0; y += 9; }
     }
     display.display(true);
     Serial.println("[diag] boot log on the glass");

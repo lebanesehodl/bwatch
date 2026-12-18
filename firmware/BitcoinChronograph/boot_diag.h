@@ -3,14 +3,26 @@
 // Dec 18: OP's watch looped at WIFI SEARCHING until the cell was flat, and
 // nothing recorded why. Serial is no help on the wrist: this build's Serial
 // is UART0 (CDC on boot is off), which the USB cable does not reach, and
-// plugging the cable in changes the supply anyway. So every true boot
-// writes one line to flash:
+// plugging the cable in changes the supply anyway. So true boots write a
+// line to flash:
 //   - the reset reason (esp_reset_reason());
-//   - the last stage the run before it reached, from a marker in RTC no-init
-//     memory, which a reset does not reload. After a power-on it is
-//     garbage: a magic word tells which;
-//   - the cell's raw voltage at boot, as vlog stores it (V * 50).
+//   - the last stage marker the run before it reached. That is where it
+//     had got to, not proof that the next step caused the reset;
+//   - the cell's raw voltage at boot, as vlog stores it (V * 50);
+//   - how many true boots in a row this is, with no deep-sleep wake between.
 // About, hold DOWN draws the newest of these on the glass.
+//
+// The marker is one word in RTC no-init memory, which a reset does not
+// reload: magic and version, the run of true boots, the stage. After a
+// power-on it holds whatever the chip woke up with, so it counts only when
+// the magic and version match, and a power-on (or an unknown reset) never
+// presents one: a marker can outlive a short dropout, and it would belong to
+// some earlier run. Every wake overwrites it, so it is always this run's.
+//
+// Flash writes are bounded: a run of true boots writes its first
+// DIAG_FIRST lines, then only at the 16th, 32nd, 64th, 128th and 255th boot,
+// at most 13 a run, and the ring keeps DIAG_N. A write that fails is simply
+// lost; nothing waits on it.
 //
 // Plain C++ with no Arduino in it, so firmware/ci/build.sh can test it on
 // the build machine (firmware/ci/boot_diag_test.cpp).
@@ -18,11 +30,13 @@
 #include <stdint.h>
 #include <string.h>
 
-#define DIAG_MAGIC 0xD1A60000u   // marker word: magic | stage
-#define DIAG_N     12            // boots kept
+#define DIAG_MAGIC   0xD1A00000u   // bits 31-20
+#define DIAG_VERSION 1u            // bits 19-16
+#define DIAG_N       14            // boots kept
+#define DIAG_FIRST   8             // lines a run of true boots writes first
 
 // The stage a run last reached. Set as it goes; read at the next true boot.
-enum { DG_NONE = 0,      // no marker: power-on, or the marker was lost
+enum { DG_NONE = 0,      // no marker: power-on, unknown, or not valid
        DG_WAKE,          // setup() began (every wake)
        DG_WIFI_IN,       // inside myConnectWiFi()
        DG_WIFI_OK,       // myConnectWiFi() returned connected
@@ -33,12 +47,38 @@ enum { DG_NONE = 0,      // no marker: power-on, or the marker was lost
        DG_DRAWN,         // the outermost face draw finished
        DG_N };
 
-static inline uint32_t diagWord(uint8_t stage) { return DIAG_MAGIC | stage; }
+// esp_reset_reason_t as ESP-IDF v4.4.7 numbers it (core 2.0.17,
+// tools/sdk/esp32s3/include/esp_system/include/esp_system.h:41-53)
+enum { DG_RST_UNKNOWN = 0, DG_RST_POWERON = 1, DG_RST_DEEPSLEEP = 8 };
 
-static inline uint8_t diagPrevStage(uint32_t word) {
-  if ((word & 0xFFFFFF00u) != DIAG_MAGIC) return DG_NONE;
-  uint8_t s = (uint8_t)(word & 0xFF);
-  return s < DG_N ? s : (uint8_t)DG_NONE;
+static inline uint32_t diagWord(uint8_t stage, uint8_t run) {
+  return DIAG_MAGIC | (DIAG_VERSION << 16) | ((uint32_t)run << 8) | stage;
+}
+static inline bool diagValid(uint32_t w) {
+  return (w & 0xFFFF0000u) == (DIAG_MAGIC | (DIAG_VERSION << 16)) &&
+         (w & 0xFF) < DG_N;
+}
+static inline uint8_t diagStageOf(uint32_t w) { return diagValid(w) ? (uint8_t)(w & 0xFF) : 0; }
+static inline uint8_t diagRunOf(uint32_t w)   { return diagValid(w) ? (uint8_t)(w >> 8) : 0; }
+
+// What a wake makes of the marker the last run left. Returns the word this
+// run starts with, and for a true boot the stage and run to record, and
+// whether to write the line.
+struct DiagBoot { uint32_t word; uint8_t prev; uint8_t run; bool write; };
+static inline DiagBoot diagOnWake(uint32_t old, uint8_t reason) {
+  DiagBoot b;
+  if (reason == DG_RST_DEEPSLEEP) {        // a run that slept: no loop
+    b.word = diagWord(DG_WAKE, 0); b.prev = 0; b.run = 0; b.write = false;
+    return b;
+  }
+  bool trust = reason != DG_RST_POWERON && reason != DG_RST_UNKNOWN;
+  b.prev = trust ? diagStageOf(old) : (uint8_t)DG_NONE;
+  uint8_t run = trust ? diagRunOf(old) : 0;
+  b.run = run < 255 ? (uint8_t)(run + 1) : 255;
+  b.word = diagWord(DG_WAKE, b.run);
+  b.write = b.run <= DIAG_FIRST || b.run == 16 || b.run == 32 || b.run == 64 ||
+            b.run == 128 || (b.run == 255 && run == 254);
+  return b;
 }
 
 static inline const char *diagStageName(uint8_t s) {
@@ -47,8 +87,6 @@ static inline const char *diagStageName(uint8_t s) {
   return s < DG_N ? N[s] : "?";
 }
 
-// esp_reset_reason_t as ESP-IDF v4.4.7 numbers it (core 2.0.17,
-// tools/sdk/esp32s3/include/esp_system/include/esp_system.h:41-53)
 static inline const char *diagRstName(uint8_t r) {
   static const char *N[] = { "UNKNOWN", "POWERON", "EXT", "SW", "PANIC",
                              "INT_WDT", "TASK_WDT", "WDT", "DEEPSLP",
@@ -58,9 +96,9 @@ static inline const char *diagRstName(uint8_t r) {
 
 // The boots, oldest overwritten first. Stored as one blob.
 struct DiagRing {
-  uint8_t  e[DIAG_N][3];   // reason, stage before it, volts * 50
+  uint8_t  e[DIAG_N][4];   // reason, stage before it, volts * 50, run
   uint8_t  next;           // the slot the next boot goes in
-  uint32_t count;          // true boots since this was first written
+  uint32_t count;          // lines written since this was first written
 };
 
 static inline uint8_t diagV50(float v) {
@@ -70,11 +108,12 @@ static inline uint8_t diagV50(float v) {
 }
 
 static inline void diagAppend(DiagRing &g, uint8_t reason, uint8_t stage,
-                              float volts) {
+                              float volts, uint8_t run) {
   if (g.next >= DIAG_N) g.next = 0;           // a blob from somewhere else
   g.e[g.next][0] = reason;
   g.e[g.next][1] = stage;
   g.e[g.next][2] = diagV50(volts);
+  g.e[g.next][3] = run;
   g.next = (uint8_t)((g.next + 1) % DIAG_N);
   g.count++;
 }
