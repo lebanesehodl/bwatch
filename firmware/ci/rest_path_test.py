@@ -123,10 +123,28 @@ int main() {
   {
     Watch w; w.resting = RESTING_BROWNOUT; w.charger = 1;
     syncNtpByMenu(w);
-    std::printf("  brownout rest, on the charger: menus %d, radio %d\n", w.menus, w.radioStarts);
+    std::printf("  brownout rest, on the charger: menus %d, radio %d, rest %u\n",
+                w.menus, w.radioStarts, w.resting);
     check(w.menus >= 1 && w.guiState != WATCHFACE_STATE,
           "brownout rest, on the charger: MENU opens the menu");
     check(w.radioStarts == 1, "brownout rest, on the charger: Sync NTP starts the radio");
+    check(w.resting == RESTING_NO, "brownout rest, on the charger: the press ends the rest");
+  }
+  {
+    // Bitcoin's recovery sequence (1aa6344): MENU on the charger, then
+    // unplugged before any face draw, then the menu path again
+    Watch w; w.resting = RESTING_BROWNOUT; w.charger = 1;
+    w.handleButtonPress();
+    int m1 = w.menus;
+    w.charger = 0;                                 // unplugged, no draw between
+    w.guiState = WATCHFACE_STATE; w.menuLevel = 0;
+    syncNtpByMenu(w);
+    std::printf("  charger press, then unplugged: menus %d, radio %d, rest %u\n",
+                w.menus, w.radioStarts, w.resting);
+    check(m1 >= 1, "recovery: the press on the charger opens the menu");
+    check(w.resting == RESTING_NO, "recovery: unplugged afterwards, the rest stays over");
+    check(w.menus > m1, "recovery: the next MENU opens the menu");
+    check(w.radioStarts == 1, "recovery: and Settings > Sync NTP works");
   }
   {
     Watch w; w.resting = RESTING_FLAT;

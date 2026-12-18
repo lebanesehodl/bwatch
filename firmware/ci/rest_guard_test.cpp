@@ -190,10 +190,17 @@ static void brownout() {
         "a flat rest is unchanged: above empty, it carries on");
 
   // the buttons
-  check(restHoldsButtons(RESTING_BROWNOUT, false), "buttons: held in a brownout rest");
-  check(!restHoldsButtons(RESTING_BROWNOUT, true), "buttons: free on the charger");
-  check(!restHoldsButtons(RESTING_FLAT, false), "buttons: a flat rest keeps them as before");
-  check(!restHoldsButtons(RESTING_NO, false), "buttons: no rest, no hold");
+  uint8_t r;
+  r = RESTING_BROWNOUT;
+  check(restHoldsButtons(r, false) && r == RESTING_BROWNOUT, "buttons: held in a brownout rest");
+  check(!restHoldsButtons(r, true) && r == RESTING_NO,
+        "buttons: on the charger they go through, and the brownout rest is over");
+  check(!restHoldsButtons(r, false), "buttons: then unplugged, still free (Bitcoin, 1aa6344)");
+  r = RESTING_FLAT;
+  check(!restHoldsButtons(r, false) && r == RESTING_FLAT, "buttons: a flat rest keeps them as before");
+  check(!restHoldsButtons(r, true) && r == RESTING_FLAT, "buttons: a flat rest is left to the draw's check");
+  r = RESTING_NO;
+  check(!restHoldsButtons(r, false) && !restHoldsButtons(r, true), "buttons: no rest, no hold");
 }
 
 // One night as boots: the cell reads restV unloaded, and starting the radio

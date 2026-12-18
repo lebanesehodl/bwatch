@@ -63,9 +63,13 @@ static inline int restGuard(uint8_t &resting, uint8_t &coldLowVolt,
 
 // A button wake during a brownout rest does nothing at all: a press is how
 // the radio would start again (Settings > Sync NTP), and a menu would cover
-// CHARGE TO RESUME. On the charger the rest is over and the press goes on
-// (the next draw's check clears `resting`). A flat-cell rest keeps the
-// buttons as before.
-static inline bool restHoldsButtons(uint8_t resting, bool onCharger) {
-  return resting == RESTING_BROWNOUT && !onCharger;
+// CHARGE TO RESUME. A charger ends that rest here as it does in the draw:
+// cleared, not just stepped round, or a press on the cable followed by an
+// unplug before any draw held the buttons again (Bitcoin, 1aa6344). A
+// flat-cell rest keeps the buttons as before, and the draw's check still
+// clears it on the charger. True: hold this press.
+static inline bool restHoldsButtons(uint8_t &resting, bool onCharger) {
+  if (resting != RESTING_BROWNOUT) return false;
+  if (onCharger) { resting = RESTING_NO; return false; }
+  return true;
 }
