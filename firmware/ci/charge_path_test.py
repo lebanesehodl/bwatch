@@ -35,6 +35,8 @@ names = ["  int chargeState() {", "  float batteryVolts() {", "  float battVolts
          "  float curvePct(float v) {", "  int lastLoggedPct() {", "  float chgRate() {",
          "  void endRun(int endPct) {", "  bool timeSane(uint32_t t) {",
          "  float batteryPct() {", "  int batteryPctShown() {"]
+if "  void cableOut() {" in src:          # the fix's one place that ends a plug-in
+    names.append("  void cableOut() {")
 methods = "\n".join(extract(n) for n in names)
 
 pre = r'''
@@ -237,8 +239,78 @@ static void genuine(float bfv) {
   check(marked, what);
 }
 
+// A's review of 3268c8d: the cable comes out and goes back in with nothing
+// drawn between, only a chargeState() call seeing it out. The plug-in must
+// end anyway.
+static void noRenderReplug(float bfv) {
+  char what[160];
+  reset(bfv);
+  cellV = 3.80f;
+  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;   // the hourly log's last sample on the cell
+  wake();
+  usbIn = true; statLow = true;
+  wake();
+  minutes(12); wake();
+  statLow = false; minutes(1);
+  Seen full = wake();
+  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): setup, a real FULL learned", bfv);
+  check(full.cs == 2 && full.pct == 100 && chgLearned, what);
+  usbIn = false;
+  int off = w.chargeState();             // seen out, nothing drawn
+  usbIn = true; statLow = false;         // back in before any draw, the IC silent
+  Seen again = wake();
+  std::printf("  [battFullV %.2f] no-render replug (A): off cs=%d, replug %s %s%d%%, learned=%d\n",
+              bfv, off, nm(again.cs), again.est ? "~" : "", again.pct, chgLearned);
+  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): the silent IC does not inherit 100%%", bfv);
+  check(!(again.pct == 100 && !again.est), what);
+  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): the figure stays a marked estimate, at most 95", bfv);
+  check(again.est && again.pct <= 95 && !chgLearned, what);
+  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): a new plug-in, timed from the replug", bfv);
+  check(chgFromT == nowS, what);
+  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): its start is the last reading on the cell, the hourly log's", bfv);
+  check(chgFromPct == w.lastLoggedPct(), what);
+
+  // and with nothing on the cell to go on (an empty log): unknown, --%
+  reset(bfv);
+  cellV = 3.80f; wake();
+  usbIn = true; statLow = true; wake(); minutes(12); wake();
+  statLow = false; minutes(1); wake();
+  usbIn = false; w.chargeState();
+  usbIn = true;
+  Seen none = wake();
+  snprintf(what, sizeof what, "no-render replug, empty log (battFullV %.2f): --%%, not the last plug-in's 100%% (%d%%)", bfv, none.pct);
+  check(none.pct == -1 && none.cs == 3, what);
+
+  // the same with OP's silent unit, two hours in: the estimate restarts
+  reset(bfv);
+  cellV = 3.70f;
+  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;
+  wake();
+  usbIn = true;
+  wake(); minutes(120);
+  Seen late = wake();
+  usbIn = false; w.chargeState();        // out, nothing drawn
+  usbIn = true;
+  Seen back = wake();
+  snprintf(what, sizeof what, "no-render replug, silent unit (battFullV %.2f): the estimate restarts (%d%% -> %d%%)",
+           bfv, late.pct, back.pct);
+  check(back.est && back.pct <= late.pct && chgFromT == nowS, what);
+
+  // out with nothing drawn, then the first draw on the cell: measured afresh
+  reset(bfv);
+  cellV = 3.70f; wake();
+  usbIn = true; wake(); minutes(60);
+  Seen onUsb = wake();
+  usbIn = false; w.chargeState();        // seen out
+  cellV = 3.75f; minutes(1);
+  Seen cell = wake();
+  snprintf(what, sizeof what, "no-render unplug (battFullV %.2f): the first figure on the cell is measured (%d%%, was ~%d%%)",
+           bfv, cell.pct, onUsb.pct);
+  check(cell.cs == 0 && !cell.est && runStartT != 0 && runStartPct == cell.pct, what);
+}
+
 int main() {
-  for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); }
+  for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); noRenderReplug(bfv); }
   std::printf("charge_path_test: %d checks, %d failed\n", checks, fails);
   return fails;
 }

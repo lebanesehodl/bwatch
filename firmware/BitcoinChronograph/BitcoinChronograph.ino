@@ -5006,6 +5006,18 @@ public:
     }
   }
 
+  // The cable came out. This plug-in ends here, whether or not anything was
+  // drawn while it was out: chargeState() is the one place that always sees
+  // it. Before, only an on-cell battery figure ended it, so a replug before
+  // any draw carried the last plug-in over, chgLearned's 100% included, onto
+  // an IC that said nothing (A's review of #47). The next figure on the cell
+  // is measured afresh, and it is also where this run on the cell starts.
+  void cableOut() {
+    chgFromT = 0; chgFromPct = -1; chgLearned = false;
+    shownBattPct = -1;
+    runStartT = rtcNow(); runStartPct = -1; runProf = battProfile;
+  }
+
   // one battery model for the whole firmware: the glyph on the face and the
   // number in About read from this, so they cannot drift apart.
   // LiPo under a light load, approximated piecewise — the cell spends most
@@ -5018,6 +5030,7 @@ public:
     static uint32_t usbSeenMs = 0;        // this boot only; millis() resets
     pinMode(USB_DET_PIN, INPUT);
     if (digitalRead(USB_DET_PIN) != 1) {
+      if (usbSeenWake != 0 || chgFromT != 0 || chgLearned) cableOut();
       usbSeenWake = 0; usbSeenMs = 0;
       return chargeVerdict(false, false, chgSeenOn, false);
     }
@@ -5252,15 +5265,11 @@ public:
       battEstimated = true;
       return est;
     }
-    if (chgFromT != 0) {
-      // Off the charger: measure the cell afresh. The latch only ever steps
-      // down on the cell, so without this a charge cut short left it stuck at
-      // the level from before the cable went in.
-      chgFromT = 0; chgFromPct = -1;
-      shownBattPct = rounded;
-      runStartT = rtcNow(); runStartPct = rounded; runProf = battProfile;
-      return rounded;
-    }
+    // Off the charger, cableOut() has ended the plug-in and cleared the latch,
+    // so this reading starts afresh (the latch only ever steps down on the
+    // cell, and a charge cut short would otherwise stay at the level from
+    // before the cable went in). It is also the run's first level.
+    if (runStartT && runStartPct < 0) runStartPct = rounded;
     if (shownBattPct < 0) { shownBattPct = rounded; return rounded; }
     // A real cell does not fall twenty points between two wakes. If it seems
     // to, that is a bad reading, not a battery — step down by twenty and let
