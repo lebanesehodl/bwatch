@@ -8398,9 +8398,11 @@ public:
       // exactly as it would have right after it.
       bool full = fullArmed || menuOnGlass;
       fullArmed = false; menuOnGlass = false;
-      if (full) displayFull();
-      else if (!justFull) partialSync();   // a rest face may have gone full
-      diagMark(DG_SENT);                   // TEST IMAGE ONLY (boot_diag.h)
+      // TEST IMAGE ONLY (boot_diag.h): SENT only where a closing refresh is
+      // actually sent. When the body already sent a full (justFull), none is,
+      // and the last marker stays BODY.
+      if (full) { displayFull(); diagMark(DG_SENT); }
+      else if (!justFull) { partialSync(); diagMark(DG_SENT); }   // a rest face may have gone full
       Serial.flush();
       deepSleep();
     }

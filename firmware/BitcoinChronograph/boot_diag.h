@@ -48,13 +48,16 @@ enum { DG_NONE = 0,      // no marker: power-on, unknown, or not valid
        DG_SYNC_SHOWN,    // fetchAll() drew the joined network on the sync
                          // screen (a refresh with the radio up)
        DG_FETCHED,       // fetchAll() returned
-       DG_BODY,          // the outermost face body is drawn into the buffer;
-                         // its closing refresh has not been sent yet
-       DG_SENT,          // a minute wake's closing refresh went out, and the
-                         // watch is going to sleep. (Where the library sends
-                         // the closing refresh itself, after a reset or a
-                         // press, that refresh is not marked: BODY is the
-                         // last marker before it.)
+       DG_BODY,          // the outermost face body returned. It may have
+                         // sent a refresh of its own (a full); a closing
+                         // refresh after it has not been sent
+       DG_SENT,          // a minute wake's closing refresh was sent (the
+                         // full or the partial after the body), and the
+                         // watch is going to sleep. When the body's own full
+                         // made the closing one unnecessary, none is sent and
+                         // BODY stays the last marker. Where the library sends
+                         // the closing refresh itself (after a reset or a
+                         // press), that refresh is not marked either.
        DG_N };
 
 // esp_reset_reason_t as ESP-IDF v4.4.7 numbers it (core 2.0.17,

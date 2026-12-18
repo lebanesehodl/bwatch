@@ -224,11 +224,16 @@ static void callSites(const char *ino) {
         "source: BODY is marked when the outermost face body returns");
   // SENT only after the minute wake's closing refresh, right before sleep
   std::string dwf = body(s, "void drawWatchFace() override {");
-  size_t body1 = dwf.find("diagMark(DG_BODY);"), cf = dwf.find("else if (!justFull) partialSync();"),
-         sent = dwf.find("diagMark(DG_SENT);"), sl = dwf.find("deepSleep();");
-  check(body1 != std::string::npos && cf != std::string::npos && sent != std::string::npos &&
-        sl != std::string::npos && body1 < cf && cf < sent && sent < sl,
-        "source: SENT comes after the closing refresh and before sleep, BODY before both");
+  size_t body1 = dwf.find("diagMark(DG_BODY);"),
+         fullSent = dwf.find("if (full) { displayFull(); diagMark(DG_SENT); }"),
+         partSent = dwf.find("else if (!justFull) { partialSync(); diagMark(DG_SENT); }"),
+         sl = dwf.find("deepSleep();");
+  check(body1 != std::string::npos && fullSent != std::string::npos && partSent != std::string::npos &&
+        sl != std::string::npos && body1 < fullSent && fullSent < partSent && partSent < sl,
+        "source: SENT is marked inside each closing-refresh branch, after its call and before sleep; BODY before");
+  int sents = 0;
+  for (size_t p = s.find("diagMark(DG_SENT)"); p != std::string::npos; p = s.find("diagMark(DG_SENT)", p + 1)) sents++;
+  check(sents == 2, "source: SENT is marked nowhere else (so a skipped closing refresh leaves BODY)");
   check(s.find("DG_DRAWN") == std::string::npos, "source: no DRAWN marker is left");
   int marks = 0;
   for (size_t p = s.find("diagStage = "); p != std::string::npos; p = s.find("diagStage = ", p + 1)) marks++;
