@@ -167,6 +167,7 @@ struct W {
   bool battEstimated = false;
   // the buttons and the dock (stubs round the sketch's own methods)
   bool dockAsked = false, forceFetch = false, fetchPending = false, heldLong = false;
+  bool plugInNow = false;           // the sketch's member: this run saw the cable go in
   int leftTo = -1, radioStarts = 0;
   uint32_t lastWalletMin = 0;
   int fg() { return 1; }
@@ -777,6 +778,44 @@ static void cardPath(float bfv) {
   w.dockEntry();
   snprintf(what, sizeof what, "card (battFullV %.2f): no button, no ask, UNKNOWN: no dock", bfv);
   check(!w.inDocked && w.radioStarts == 0, what);
+  // Bitcoin's 1734fcb case: the card already up (the cable seen on an earlier
+  // wake), then UP or BACK held through the press's redraw: not the plug-in,
+  // so no dock. A new boot is a new W with the RTC state kept.
+  for (int which = 0; which < 2; which++) {
+    reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();     // the plug-in wake
+    { W next; w = next; }                                         // a later boot, a press
+    dispMode = 5; heldButton = true;
+    if (which == 0) w.upPressed();                                // UP: nothing, held
+    wake();                                                       // the press's redraw
+    w.dockEntry();
+    snprintf(what, sizeof what, "card (battFullV %.2f): %s held on a card already up does not open the dock", bfv,
+             which ? "BACK (any button)" : "UP");
+    check(!w.inDocked && w.radioStarts == 0 && w.leftTo == -1, what);
+  }
+  // and DOWN, pressed and released, on that later wake: the dock opens
+  reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+  { W next; w = next; }
+  dispMode = 5; w.downPressed(); heldButton = false; wake(); w.dockEntry();
+  snprintf(what, sizeof what, "card (battFullV %.2f): DOWN released on a later wake still opens the dock", bfv);
+  check(w.inDocked && w.radioStarts == 1, what);
+  // the cable out and back in during a run: that replug is a plug-in again
+  reset(bfv); cellV = 3.80f; wake(); usbIn = true; wake();
+  { W next; w = next; }
+  usbIn = false; wake(); usbIn = true; heldButton = true; wake(); w.dockEntry();
+  snprintf(what, sizeof what, "card (battFullV %.2f): a button held through a replug forces the dock again", bfv);
+  check(w.inDocked, what);
+
+  // a FULL from above 60%: no rate learned, but the top-up is still FULL
+  reset(bfv);
+  cellV = 4.16f * bfv / 4.20f; Seen hi = wake();
+  usbIn = true; statLow = true; wake(); minutes(12); wake();
+  statLow = false; minutes(1); Seen hf = wake();
+  statLow = true; minutes(1); Seen ht = wake();
+  std::string kt = card();
+  snprintf(what, sizeof what, "card (battFullV %.2f): FULL from %d%% learns no rate, and its top-up is FULL / 100%% / Topping up (%s)",
+           bfv, hi.pct, kt.c_str());
+  check(hi.pct > 60 && hf.cs == 2 && learnedRate < 0 && ht.cs == 1 && ht.pct == 100 && !ht.est &&
+        has(kt, "FULL") && has(kt, "Topping up") && kt.find('~') == std::string::npos, what);
   // off the cable, and on JOE: the buttons are the face's
   reset(bfv); cellV = 3.80f; wake();
   dispMode = 5; w.downPressed();
@@ -812,7 +851,7 @@ fails = subprocess.run([str(exe)]).returncode
 # held while plugging in. Checked in the sketch's own dockedLoop().
 dock = extract("  void dockedLoop() {")
 checks = []
-force = dock.find("bool force = (dockAsked ||\n                  digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||")
+force = dock.find("bool force = dockAsked || (held && plugInNow);")
 if force < 0:                           # before the card: a held button only
     force = dock.find("bool force = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||")
 gate = dock.find("if (!force && chargeState() != CS_FULL) {")

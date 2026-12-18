@@ -735,7 +735,9 @@ RTC_DATA_ATTR uint8_t  runProf      = 0;    // and the battery profile
 RTC_DATA_ATTR int16_t  restHrsShown = -2;   // hours printed on the rest face
 RTC_DATA_ATTR int8_t   chgFromPct   = -1;   // level when the cable went in
 RTC_DATA_ATTR uint32_t chgFromT     = 0;    // RTC time then (0: not charging)
-RTC_DATA_ATTR bool     chgLearned   = false;// this charge already measured
+RTC_DATA_ATTR bool     chgLearned   = false;// a FULL seen on this plug-in (the
+                                             // rate is learned from it when the
+                                             // charge was long enough)
 RTC_DATA_ATTR int8_t   shownBattPct = -1;   // last percentage About printed.
                                            // held monotonic while discharging:
                                            // a voltage-derived figure jitters,
@@ -5029,7 +5031,12 @@ public:
     if (usbSeenWake != 0 || chgFromT != 0 || chgLearned) cableOut();
     usbSeenWake = 0;
     chgSeenOn = false;
+    plugInNow = false;
   }
+  // This run saw the cable go in (chargeState() set it). Not RTC: a later
+  // wake, a press on the charging card included, is not the plug-in, so a
+  // button held then is a press, not "held while plugging in".
+  bool plugInNow = false;
 
   // one battery model for the whole firmware: the glyph on the face and the
   // number in About read from this, so they cannot drift apart.
@@ -5047,7 +5054,10 @@ public:
       usbSeenMs = 0;
       return chargeVerdict(false, false, chgSeenOn, false);
     }
-    if (usbSeenWake == 0) { usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis(); }
+    if (usbSeenWake == 0) {               // the cable, first seen: a plug-in
+      usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis();
+      plugInNow = true;
+    }
     pinMode(CHG_STAT_PIN, INPUT_PULLUP);
     delayMicroseconds(60);
     bool low = digitalRead(CHG_STAT_PIN) == LOW;
@@ -5293,8 +5303,12 @@ public:
                           chgFromPct, mins, r, chgRateCache);
           }
         }
-        chgLearned = true;
       }
+      // Every FULL counts, not only one the rate was learned from: a top-up
+      // after it is still full (FULL / 100% / Topping up), whatever level the
+      // charge started at (Bitcoin's review of #49 at 1734fcb: from above 60%
+      // the top-up read as CHARGING ~95).
+      chgLearned = true;
       shownBattPct = 100; return 100;
     }
     if (cs == CS_CHARGING || cs == CS_UNKNOWN) {
@@ -12336,12 +12350,17 @@ public:
     // Hold any button while plugging in to force the dock anyway.
     pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
     pinMode(UP_BTN_PIN, INPUT);   pinMode(DOWN_BTN_PIN, INPUT);
-    // DOWN on the charging card ([OPEN DOCK]) asks the same way.
-    bool force = (dockAsked ||
-                  digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
-                  digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
-                  digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
-                  digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
+    // DOWN on the charging card ([OPEN DOCK]) asks the same way. A held
+    // button counts only on the run that saw the cable go in (plugInNow):
+    // later, the card is up and a press on it is that button's own (UP and
+    // BACK do nothing), not a request for the dock (Bitcoin's review of #49
+    // at 1734fcb: UP or BACK held on the card opened it).
+    chargeState();                   // first: a plug-in seen only now counts
+    bool held = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
+                 digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
+                 digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
+                 digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
+    bool force = dockAsked || (held && plugInNow);
     dockAsked = false;
     // Ask the charge IC, not the ADC.
     //
