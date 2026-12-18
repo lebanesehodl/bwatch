@@ -713,7 +713,7 @@ static void cardPath(float bfv) {
   check(has(k0, "USB POWER") && has(k0, b), what);
   snprintf(what, sizeof what, "card (battFullV %.2f): the IC LOW: CHARGING / ~NN%% / the estimate lines / Wi-Fi", bfv);
   check(has(k1, "CHARGING") && k1.find("|~") != std::string::npos && has(k1, "Estimate, capped at 95%") &&
-        has(k1, "Measured when unplugged") && has(k1, "Live Wi-Fi may slow charging") && has(k1, "[OPEN DOCK]"), what);
+        has(k1, "Read on battery once unplugged") && has(k1, "Live Wi-Fi may slow charging") && has(k1, "[OPEN DOCK]"), what);
   snprintf(what, sizeof what, "card (battFullV %.2f): LOW then HIGH inside the settle: CHARGER STOPPED / confirming charge, no estimate, no dock (%s)", bfv, k2.c_str());
   check(has(k2, "CHARGER STOPPED") && has(k2, "confirming charge") && has(k2, b) && k2.find('~') == std::string::npos &&
         k2.find("FULL") == std::string::npos && !checkingDocked, what);

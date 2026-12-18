@@ -112,7 +112,7 @@ int main() {
           "card, LOW then HIGH unsettled: CHARGER STOPPED / On USB 2 min / On battery / confirming charge");
     chargeCard(c, CS_CHARGING, true, false, 58, true, 40, 42, false);
     check(c.kind == CC_CHARGING && !strcmp(all(c),
-          "CHARGING|~58%|On USB 42 min|/Estimate, capped at 95%|Measured when unplugged|W"),
+          "CHARGING|~58%|On USB 42 min|/Estimate, capped at 95%|Read on battery once unplugged|W"),
           "card, CHARGING: CHARGING / ~58% / On USB 42 min / the estimate lines, Wi-Fi");
     chargeCard(c, CS_CHARGING, true, false, 95, true, 40, 200, false);
     check(!strcmp(c.big[1], "~95%"), "card, CHARGING at the cap: ~95%, never 95% or 100%");

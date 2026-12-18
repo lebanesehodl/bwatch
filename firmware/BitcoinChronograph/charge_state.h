@@ -152,7 +152,7 @@ static inline void chargeCard(ChargeCard &c, int cs, bool chgSeenOn,
         snprintf(fig, sizeof fig, "~%d%%", pct > 95 ? 95 : pct);   // the cap, here too
         CARD_BIG(fig); CARD_BIG(usb);
         c.small[c.nSmall++] = "Estimate, capped at 95%";
-        c.small[c.nSmall++] = "Measured when unplugged";
+        c.small[c.nSmall++] = "Read on battery once unplugged";
       } else {
         CARD_BIG("--%"); CARD_BIG(usb);
         c.small[c.nSmall++] = "start level unknown";
