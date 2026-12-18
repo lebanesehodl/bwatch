@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# Deliberate breaks of price_alarm.h and event_queue.h. Each one must make
+# Deliberate breaks of price_alarm.h, price_input.h and event_queue.h. Each one must make
 # its host test fail, or the test is not testing it. Not part of build.sh
-# (37 compiles); run it after changing either header or its test:
+# (one compile each); run it after changing a header or its test:
 #   cd firmware && python3 ci/price_alarm_mutants.py
 # A break whose text no longer matches stops the run (exit 2): update it
 # along with the header. Exit 0: every break was caught.
@@ -32,7 +32,6 @@ M = [
   ("price_alarm.h", "bool beyondDown = -up * 1000.0 >= x;", "bool beyondDown = up * 1000.0 <= -x * 2;", "24H: down threshold doubled"),
   ("price_alarm.h", "if (!(s & PX24_SEEDED)) {", "if (false) {", "24H: first reading rings instead of seeding"),
   ("price_alarm.h", "if (pct10 == 0 || !dayOk ||", "if (pct10 == 0 ||", "24H: rings on missing/stale candles"),
-  ("price_alarm.h", "return rows == 24 && newestT - oldestT == 23L * 3600L;", "return rows >= 2;", "24H: a short candle answer counts as a day"),
   ("price_alarm.h", "wakeMin - candleWake <= PX24_FRESH_MIN", "wakeMin - candleWake <= 10 * PX24_FRESH_MIN", "24H: stale candles count as fresh"),
   ("price_alarm.h", "r.d24    = px24Step(&st->p24State, st->p24Pct10, usd, dayAgo, dayOk);",
                     "r.d24    = px24Step(&st->p24State, st->p24Pct10, usd, st->anchor, dayOk);", "24H measured from STEP's anchor"),
@@ -43,6 +42,26 @@ M = [
   ("price_alarm.h", "return usd > 0 && usd < 1e12;", "return usd > 0;", "pxUsable: infinity accepted"),
   ("price_alarm.h", "return usd > 0 && usd < 1e12;", "return usd != 0 && usd < 1e12;", "pxUsable: negative accepted"),
   # event_queue.h
+  # price_input.h: the Coinbase answers
+  ("price_input.h", "if (!pxJsonStr(doc[\"data\"][\"currency\"], &cur, &cn) || cn != 3 || memcmp(cur, \"BTC\", 3))\n    return false;", "", "rates: no BTC base check"),
+  ("price_input.h", "cn != 3 || memcmp(cur, \"BTC\", 3)", "cn < 3 || memcmp(cur, \"BTC\", 3)", "rates: BTC as a prefix (BTCX passes)"),
+  ("price_input.h", "  if (!pxOnlySpace(body, in.at, len)) return false;               // one document\n", "", "rates: something after the object allowed"),
+  ("price_input.h", "if (!pxJsonNumber(s, n, &v, &integer) || !pxUsable(v)) continue;", "if (!pxJsonNumber(s, n, &v, &integer)) continue;", "rates: zero/negative rate kept"),
+  ("price_input.h", "  if (i != n) return false;\n  char buf[32];", "  char buf[32];", "number: trailing garbage allowed"),
+  ("price_input.h", "  if (s[i] == '-') i++;\n  if (i >= n) return false;", "  if (s[i] == '-' || s[i] == '+') i++;\n  if (i >= n) return false;", "number: a leading + allowed"),
+  ("price_input.h", "  if (s[i] == '0') i++;\n", "  if (s[i] == '0') { while (i < n && s[i] >= '0' && s[i] <= '9') i++; }\n", "number: leading zeros allowed"),
+  ("price_input.h", "    if (!pxUsable(f[4])) return false;                            // a close\n", "", "candles: a zero/negative close kept"),
+  ("price_input.h", "    if (!fInt[0] || f[0] < 0 || f[0] > 4e12) return false;        // a start time\n", "", "candles: any start time"),
+  ("price_input.h", "    if (i >= n) return false;                                      // cut off", "    if (i >= n) break;                                             // cut off", "candles: cut off after a row taken"),
+  ("price_input.h", "  return pxOnlySpace(b, i, n);\n}", "  return true;\n}", "candles: something after the array allowed"),
+  ("price_input.h", "    if (c->start[k] != s0 - 3600LL * k) break;                     // a gap or a repeat\n", "", "candles: gaps and repeats allowed"),
+  ("price_input.h", "#define PX_DAY_TOL_S          1800L", "#define PX_DAY_TOL_S          3600L", "candles: tolerance an hour, not half"),
+  ("price_input.h", "  if (s0 < nowUtc - PX_NEWEST_AGE_S || s0 > nowUtc + PX_NEWEST_AHEAD_S) return 0;", "  if (s0 > nowUtc + PX_NEWEST_AHEAD_S) return 0;", "candles: a stale window allowed"),
+  ("price_input.h", "  if (s0 < nowUtc - PX_NEWEST_AGE_S || s0 > nowUtc + PX_NEWEST_AHEAD_S) return 0;", "  if (s0 < nowUtc - PX_NEWEST_AGE_S) return 0;", "candles: a window ahead allowed"),
+  ("price_input.h", "if (best < 0 || ad < bestD)", "if (best < 0 || ad <= bestD)", "candles: ties to the earlier close"),
+  ("price_input.h", "  int64_t target = nowUtc - PX_DAY_S;", "  int64_t target = nowUtc - PX_DAY_S + 5400;", "candles: day-ago 22.5 h back"),
+  ("price_input.h", "  *dayAgo = base;\n  *full = base > 0;", "  if (base > 0) *dayAgo = base;\n  *full = base > 0;", "candles: an old baseline outlives a new answer"),
+  ("price_input.h", "  if (!pxParseCandles(b, n, c) || c->rows < 2) return false;", "  pxParseCandles(b, n, c);", "candles: a refused answer still accepted"),
   ("event_queue.h", "typedef uint16_t ev_t;", "typedef uint8_t ev_t;", "events: ev_t back to uint8_t"),
   ("event_queue.h", "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (ev_t)~ev); }",
                     "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (uint8_t)~ev); }", "evClear: (uint8_t)~ev mask"),
@@ -58,9 +77,12 @@ M = [
                     "    default:       return EVB_CONF_TICKS;", "evBuzz: leftovers play CONF ticks"),
 ]
 
+# price_input.h needs the pinned ArduinoJson: build.sh's copy, or $ARDUINOJSON
+AJ = os.environ.get("ARDUINOJSON", "ci/.build/sketchbook/libraries/ArduinoJson/src")
+
 def run(tmp, test):
   exe = os.path.join(tmp, test)
-  c = subprocess.run(["c++", "-std=c++11", "-Wall", "-Wextra", "-I", tmp,
+  c = subprocess.run(["c++", "-std=c++11", "-Wall", "-Wextra", "-I", tmp, "-I", AJ,
                       f"ci/{test}.cpp", "-o", exe], capture_output=True, text=True)
   if c.returncode: return "compile error"
   r = subprocess.run([exe], capture_output=True, text=True)
@@ -70,13 +92,14 @@ def run(tmp, test):
 killed = 0
 for f, old, new, label in M:
   tmp = tempfile.mkdtemp()
-  for h in ("price_alarm.h", "event_queue.h"): shutil.copy(os.path.join(SK, h), tmp)
+  for h in ("price_alarm.h", "event_queue.h", "price_input.h"): shutil.copy(os.path.join(SK, h), tmp)
   src = open(os.path.join(tmp, f)).read()
   n = src.count(old)
   if n != 1:
     print(f"SKIP ({n} matches) {label}"); sys.exit(2)
   open(os.path.join(tmp, f), "w").write(src.replace(old, new))
-  test = "price_alarm_test" if f == "price_alarm.h" else "event_queue_test"
+  test = {"price_alarm.h": "price_alarm_test", "event_queue.h": "event_queue_test",
+          "price_input.h": "price_input_test"}[f]
   res = run(tmp, test)
   dead = not res.startswith("exit 0")
   killed += dead

@@ -82,6 +82,11 @@ for t in price_alarm event_queue; do
     "$here/${t}_test.cpp" -o "$tmp/${t}_test"
   "$tmp/${t}_test"
 done
+# What the price alerts may believe: the Coinbase answers, through the
+# pinned ArduinoJson (price_input.h), hostile and cut-off ones included.
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
+  "$here/price_input_test.cpp" -o "$tmp/price_input_test"
+"$tmp/price_input_test"
 
 arduino-cli compile \
   --fqbn "$FQBN" \

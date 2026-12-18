@@ -38,6 +38,7 @@
 #include "case_temp.h"          // the case temperature and its modes
 #include "price_alarm.h"        // the price alerts: TARGET, 24H, STEP
 #include "event_queue.h"        // the event queue's kinds and bookkeeping
+#include "price_input.h"        // the Coinbase answers, checked whole
 #include "qrcodegen_local.h"    // ricmoo/QRCode, vendored into the sketch
                                 // folder because the ESP32 core ships its
                                 // own qrcode.h that shadows the library
@@ -840,8 +841,8 @@ RTC_DATA_ATTR uint16_t px24Pct10     = 0;            // 24H, tenths of a %, 0 of
 RTC_DATA_ATTR uint8_t  pxStepUnit    = PX_STEP_USD;  // STEP: off / USD / %      (NVS)
 RTC_DATA_ATTR uint16_t pxStepPct10   = PX_PCT10_DEF; // STEP in %, tenths        (NVS)
 RTC_DATA_ATTR uint8_t  px24State     = 0;            // 24H's latches: PX24_*
-RTC_DATA_ATTR bool     dayAgoFull    = false;        // the last candles were a
-                                                     // whole day (px24Full)
+RTC_DATA_ATTR bool     dayAgoFull    = false;        // the last candles gave a
+                                                     // day-ago close (pxDayAgoClose)
 RTC_DATA_ATTR float    evPxSeen      = 0;            // the TARGET card: the price
 RTC_DATA_ATTR uint32_t evPxAt        = 0;            // seen, the target, which
 RTC_DATA_ATTR uint8_t  evPxDir       = 0;            // way, and when (UTC), kept
@@ -1168,8 +1169,7 @@ public:
       Serial.printf("[price] %.0f: 24h %d step %d (anchor %.0f)\n",
                     usd, r.d24, r.step, priceAnchor);
     if (r.target || r.d24) {
-      tmElements_t t; RTC.read(t);               // when, for the card
-      uint32_t utc = (uint32_t)(makeTime(t) - settings.gmtOffset);
+      uint32_t utc = rtcUtcNow();                // when, for the card
       if (r.target) {
         evPxSeen = usd; evPxAt = r.targetAt; evPxDir = r.targetDir; evPxT = utc;
         savePrefs();                             // it rings once: off in flash
@@ -1190,6 +1190,12 @@ public:
     } else if (r.buzz == PX_BUZZ_DOWN) {
       vibMotor(75, 14);                               // one long: down
     }
+  }
+
+  // Unix time now, from the RTC (which keeps UTC plus the fixed gmtOffset)
+  uint32_t rtcUtcNow() {
+    tmElements_t t; RTC.read(t);
+    return (uint32_t)(makeTime(t) - settings.gmtOffset);
   }
 
   // PRC's 24H %, and 24H's: the USD price now against the close a day back
@@ -1309,22 +1315,22 @@ public:
   // answer. The filter names only ours: the full answer is ~170 rates.
   // usdNow: the USD price THIS answer carried, or 0. The return value says
   // there is a USD rate at all, which an older answer can still provide; the
-  // price alerts act only on usdNow.
+  // price alerts act only on usdNow. pxParseRates (price_input.h) takes only
+  // an answer that prices BTC, one JSON object, each rate one whole number:
+  // atof() read "94000oops" as 94000, and "currency":"USD" as BTC at $1.
   bool readRates(HTTPClient &http, float *usdNow) {
     *usdNow = 0;
-    JsonDocument filter;
-    for (int i = 0; i < NUM_CUR; i++) filter["data"]["rates"][CUR_CODES[i]] = true;
-    JsonDocument doc;
     // getString, NOT getStream: Coinbase answers chunked, and the
     // raw stream includes chunk-size headers the parser chokes on
     // (field: "price is 0 in all currencies")
-    if (deserializeJson(doc, http.getString(),
-                        DeserializationOption::Filter(filter))) return false;
-    for (int i = 0; i < NUM_CUR; i++) {
-      float r = atof(doc["data"]["rates"][CUR_CODES[i]] | "0");
-      if (r > 0) fxRate[i] = r;
-      if (i == 0 && pxUsable(r)) *usdNow = r;
+    String body = http.getString();
+    float fresh[NUM_CUR];
+    if (!pxParseRates(body.c_str(), body.length(), CUR_CODES, NUM_CUR, fresh)) {
+      Serial.println("[fx] rates refused: not a BTC price answer");
+      return false;
     }
+    for (int i = 0; i < NUM_CUR; i++) if (fresh[i] > 0) fxRate[i] = fresh[i];
+    *usdNow = fresh[0];
     return fxRate[0] > 0;
   }
 
@@ -1369,46 +1375,37 @@ public:
     if (!http.begin(client, "https://api.exchange.coinbase.com/products/"
                             "BTC-USD/candles?granularity=3600") ||
         http.GET() != 200) { http.end(); return false; }
-    String body = http.getString();   // de-chunked by HTTPClient —
-    float closes[24]; int nc = 0;     // the raw stream interleaves
-    long rowT[24] = {0};              // each row's start (field 0), so
-                                      // 24H can tell a whole day
-    int depth = 0, field = 0, nl = 0; // chunk headers with the JSON
-    char num[16];
-    for (unsigned int bi = 0; bi < body.length() && nc < 24; bi++) {
-      char c = body[bi];
-      if (c == '[') { depth++; if (depth == 2) { field = 0; nl = 0; } }
-      else if (c == ']') {
-        if (depth == 2 && field == 4 && nl > 0) {
-          num[nl] = 0; closes[nc++] = atof(num); nl = 0;
-        }
-        if (--depth <= 0) break;
-      }
-      else if (c == ',' && depth == 2) {
-        if (field == 0 && nl > 0) { num[nl] = 0; rowT[nc] = atol(num); nl = 0; }
-        if (field == 4 && nl > 0) { num[nl] = 0; closes[nc++] = atof(num); nl = 0; }
-        field++;
-      }
-      else if (depth == 2 && (field == 0 || field == 4) && nl < 15 &&
-               ((c >= '0' && c <= '9') || c == '.' || c == '-'))
-        num[nl++] = c;
+    String body = http.getString();   // de-chunked by HTTPClient: the
+    http.end();                       // raw stream interleaves chunk
+                                      // headers with the JSON
+    // The whole answer, every row, before anything is kept
+    // (pxParseCandles): six numbers a row, a real close, nothing cut off or
+    // after it. A refused answer leaves the chart and candleWake alone.
+    PxCandles c;
+    float base = 0;
+    bool full = false;
+    if (!pxAcceptCandles(body.c_str(), body.length(), rtcUtcNow(), &c, &base, &full)) {
+      Serial.println("[chart] candles refused");
+      return false;
     }
-    http.end();
-    if (nc < 2) { Serial.println("[chart] candles FAIL"); return false; }
-    // the 24H alert rings only on a whole day: 24 rows, 23 hours first to
-    // last. A short answer still draws the chart, as it always has
-    dayAgoFull = px24Full(nc, rowT[0], rowT[nc - 1]);
     // rows arrive newest-first: resample to the sparkline, oldest->newest
+    int nc = c.rows < PX_SPARK_ROWS ? c.rows : PX_SPARK_ROWS;
     for (int i = 0; i < SPARK_POINTS; i++) {
       int idx = (int)((long)i * (nc - 1) / (SPARK_POINTS - 1));
-      spark[i] = closes[nc - 1 - idx];
+      spark[i] = c.close[nc - 1 - idx];
     }
     sparkHead = 0;
-    float first = closes[nc - 1], last = closes[0];
-    if (first > 0) btcChange24h = ((last - first) / first) * 100.0f;
-    if (first > 0) dayAgoUsd = first;   // fetchAll moves the %% with the price
-    Serial.printf("[chart] %d candles%s, 24h %.2f%%\n", nc,
-                  dayAgoFull ? "" : " (not a whole day)", btcChange24h);
+    // The day-ago price, for PRC's 24H and the 24H alert alike: the close
+    // nearest 24 h before now (pxDayAgoClose), from rows an hour apart and
+    // a newest row that is current. Coinbase times are bucket starts, so the
+    // 24th row's close (the old baseline) was ~22.5 h back. An answer that
+    // cannot give one clears it: no older baseline lives on, PRC says --,
+    // and 24H waits.
+    dayAgoUsd  = base;
+    dayAgoFull = full;
+    if (base > 0) btcChange24h = ((c.close[0] - base) / base) * 100.0f;
+    Serial.printf("[chart] %d candles (%d kept), day ago %s %.2f, 24h %.2f%%\n",
+                  c.total, c.rows, base > 0 ? "" : "NONE", base, btcChange24h);
     return true;   // the %% is USD-derived and reused for every
   }                // currency: fiat drift is ~0.3pp, invisible at 1dp
 
@@ -8664,8 +8661,10 @@ public:
           boxLineRetarget(line2);
         } else {
           cellLabel = "24H %";
-          snprintf(cell, 18, "%s%.1f",
-                   btcChange24h < 0 ? "-" : "", fabs(btcChange24h));
+          if (dayAgoUsd > 0)
+            snprintf(cell, 18, "%s%.1f",
+                     btcChange24h < 0 ? "-" : "", fabs(btcChange24h));
+          else snprintf(cell, 18, "--");   // no day-ago price: no number
         }
       } else if (t == 4 && dispMode == M_HGHT) {
         // what the block carried. The reward says what it paid, the miner
@@ -8717,7 +8716,9 @@ public:
       }
     } else {
       cellLabel = "24H %";
-      snprintf(cell, 18, "%s%.1f", btcChange24h < 0 ? "-" : "", fabs(btcChange24h));
+      if (dayAgoUsd > 0)
+        snprintf(cell, 18, "%s%.1f", btcChange24h < 0 ? "-" : "", fabs(btcChange24h));
+      else snprintf(cell, 18, "--");       // no day-ago price: no number
     }
     if (cellIsText) {
       display.setFont(NULL);

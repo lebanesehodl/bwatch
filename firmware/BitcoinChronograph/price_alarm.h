@@ -7,7 +7,7 @@
 //   TARGET  a price, ABOVE or BELOW. Rings once, at the first fresh price at
 //           or past it, then turns itself off.
 //   24H     the rolling day change, PRC's 24H %: the price now against the
-//           close a day back. Rings on entering +X % or -X %; that direction
+//           close nearest 24 h back. Rings on entering +X % or -X %; that direction
 //           re-arms once the change is back inside half of X.
 //   STEP    a move of $N or X % since the last STEP buzz (the anchor). Buzzes
 //           and re-anchors at the price that moved it, so it repeats.
@@ -29,7 +29,12 @@ enum { PX_STEP_OFF = 0, PX_STEP_USD = 1, PX_STEP_PCT = 2 };
 #define PX_PCT10_MIN         1         // 0.1 %, for 24H and STEP in %
 #define PX_PCT10_MAX       250         // 25.0 %
 #define PX_PCT10_DEF        10         // 1.0 %
-#define PX24_FRESH_MIN      90         // candles older than this: no 24H
+#define PX24_FRESH_MIN      45         // candles older than this: no 24H.
+                                       // With the day-ago close chosen
+                                       // within 30 min of 24 h back, the
+                                       // baseline is within 75 min of 24 h
+                                       // before the price it meets. The
+                                       // dock refreshes candles at <= 45 min
 
 // 24H latch bits (px24State)
 #define PX24_UP     0x01               // rang on the way up, not re-armed yet
@@ -75,18 +80,13 @@ static inline int pxStepMove(float *anchor, double usd, uint8_t unit,
   return dir;
 }
 
-// 24H's day-ago close is good enough to ring on: the last candle answer was a
-// whole day (fetchCandles: 24 hourly rows, 23 hours first to last), and it is
-// at most PX24_FRESH_MIN minutes old on the wake clock.
+// 24H's day-ago close is good enough to ring on: the last accepted candle
+// answer gave one (full: price_input.h's pxDayAgoClose found the close
+// nearest 24 h back), and that answer is at most PX24_FRESH_MIN minutes old
+// on the wake clock (candleWake is stamped only when an answer is accepted).
 static inline bool px24DayOk(bool full, uint32_t candleWake, uint32_t wakeMin) {
   return full && candleWake != 0 && wakeMin >= candleWake &&
          wakeMin - candleWake <= PX24_FRESH_MIN;
-}
-
-// The rows of one candle answer, newest first, make a whole day: 24 of them,
-// the oldest starting 23 hours before the newest.
-static inline bool px24Full(int rows, long newestT, long oldestT) {
-  return rows == 24 && newestT - oldestT == 23L * 3600L;
 }
 
 // 24H: +1 it entered +X %, -1 it entered -X %, 0 nothing. Each direction

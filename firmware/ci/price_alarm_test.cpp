@@ -119,15 +119,9 @@ static void testStepPct() {
 static const bool DAY = true;
 
 static void test24h() {
-  // the candle checks
-  check(px24Full(24, 1766000000L, 1766000000L - 23 * 3600), "24h full: 24 rows over 23 h");
-  check(!px24Full(23, 1766000000L, 1766000000L - 22 * 3600), "24h full: 23 rows is not a day");
-  check(!px24Full(10, 1766000000L, 1766000000L - 9 * 3600), "24h full: a short answer is not a day");
-  check(!px24Full(24, 1766000000L, 1766000000L - 24 * 3600), "24h full: a gap in the rows");
-  check(!px24Full(24, 1766000000L, 1766000000L - 22 * 3600), "24h full: rows closer than an hour");
-  check(!px24Full(24, 0, 0), "24h full: no times");
-  check(px24DayOk(true, 1000, 1000) && px24DayOk(true, 1000, 1090), "24h fresh: up to 90 min");
-  check(!px24DayOk(true, 1000, 1091), "24h fresh: 91 min is stale");
+  // the candles' age (what the answer holds: price_input_test)
+  check(px24DayOk(true, 1000, 1000) && px24DayOk(true, 1000, 1045), "24h fresh: up to 45 min");
+  check(!px24DayOk(true, 1000, 1046), "24h fresh: 46 min is stale");
   check(!px24DayOk(false, 1000, 1000), "24h fresh: not a whole day");
   check(!px24DayOk(true, 0, 5), "24h fresh: never fetched");
   check(!px24DayOk(true, 1000, 999), "24h fresh: a wake clock that went back");
