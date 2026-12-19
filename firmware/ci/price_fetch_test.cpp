@@ -47,6 +47,41 @@ static std::string coinbase(size_t size, int skip = -1, const char *usd = nullpt
   if (b.size() < size) b += std::string(size - b.size(), ' ');
   return b;
 }
+// The twenty required rates exactly as api.coinbase.com served them at about
+// 17:20Z on Dec 19, 2026 (web fetch): twelve of them are 34 to 37 characters,
+// past the old 31-character conversion. The answer around them is
+// CONSTRUCTED, not the original: other assets' rates at the same precision
+// (36 characters), padded to `size` bytes (that answer's body was ~28,242 B).
+static const char *const OBS_CB[20] = {"46966.409949071116", "44029.3638571629196742885020478332",
+  "67762.1969463208200458390050928884", "7598272.7679706745322709466587764772", "36977.01",
+  "40851.31031650039245116", "72698.0240519141662711551096558658",
+  "314958.6577557436507901771096558658", "368063.2630002544363017828903441342",
+  "61175.0013962637720519736649690372", "4337512.6746424373794858611096558658",
+  "63095089.75987368010307", "266652.5752593504138408136649690372",
+  "945137.3046569626778595503993318398", "78916129.67334436368",
+  "2414550.1588878518427868214958904978", "833856.6367790722104796971096558658",
+  "64718585.5743936623165724628903441342", "172518.0187081820646676828903441342",
+  "4214472655.243575209307047189"};
+static std::string coinbaseObserved(size_t size) {
+  std::string r;
+  for (int i = 0; i < 20; i++) {
+    if (!r.empty()) r += ",";
+    r += std::string("\"") + CODES[i] + "\":\"" + OBS_CB[i] + "\"";
+  }
+  std::string head = "{\"data\":{\"currency\":\"BTC\",\"rates\":{", tail = "}}}";
+  for (int k = 0; head.size() + r.size() + tail.size() + 48 <= size; k++) {
+    char e[64]; snprintf(e, sizeof e, ",\"Z%04d\":\"1234567.8901234567890123456789012345\"", k);
+    r += e;
+  }
+  std::string b = head + r + tail;
+  if (b.size() < size) b += std::string(size - b.size(), ' ');
+  return b;
+}
+static size_t maxRateLen() {
+  size_t m = 0;
+  for (const char *s : OBS_CB) if (strlen(s) > m) m = strlen(s);
+  return m;
+}
 static std::string bitpay(int skip = -1, const char *usdRate = nullptr, size_t pad = 0) {
   std::string r = "{\"data\":[{\"code\":\"BTC\",\"name\":\"Bitcoin\",\"rate\":1}";
   for (int i = 0; i < 20; i++) {
@@ -76,6 +111,16 @@ static std::string http200(const std::string &body, bool chunked = false) {
   return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
          std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
 }
+// The same answer with its header block (status line to the blank line)
+// exactly `head` bytes long, by an X-Pad header: for the header-room edges.
+static std::string http200h(const std::string &body, size_t head) {
+  std::string h = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                  std::to_string(body.size()) + "\r\nConnection: close\r\nX-Pad: ";
+  const size_t end = 4;                                   // the pad line's CRLF + the blank line
+  if (h.size() + end > head) return "";
+  h += std::string(head - h.size() - end, 'p') + "\r\n\r\n";
+  return h + body;
+}
 
 // The fake peer: bytes in pieces at fake times; wxReadAll reads it as it
 // reads the TLS client.
@@ -99,8 +144,15 @@ struct FakeNet {
   void starting(int p) { started.push_back(p); }
   std::vector<size_t> caps;          // caps passed
   size_t allocFailAt = (size_t)-1;   // nth alloc returns nullptr
+  size_t allocFailSize = 0;          // or: every alloc of this size does
   size_t allocs = 0, live = 0;
-  void *alloc(size_t n) { if (allocs++ == allocFailAt) return nullptr; ++live; return malloc(n); }
+  std::vector<size_t> sizes;         // every buffer asked for, in order
+  std::vector<size_t> liveAt;        // buffers still held when each was asked for
+  void *alloc(size_t n) {
+    sizes.push_back(n); liveAt.push_back(live);
+    if (allocs++ == allocFailAt || n == allocFailSize) return nullptr;
+    ++live; return malloc(n);
+  }
   void release(void *p) { if (p) { --live; free(p); } }
   int get(int p, char *buf, size_t cap, size_t *len, PxAttempt *a) {
     size_t k = asked.size();
@@ -122,6 +174,10 @@ static void resetOut() { for (float &f : out) f = SENTINEL; }
 static bool untouched() { for (float f : out) if (f != SENTINEL) return false; return true; }
 static bool isBitpay() {
   for (int i = 0; i < 20; i++) if (out[i] != (float)LIVE_BP[i]) return false;
+  return true;
+}
+static bool isObserved() {
+  for (int i = 0; i < 20; i++) if (out[i] != (float)strtod(OBS_CB[i], nullptr)) return false;
   return true;
 }
 static bool isCoinbase() {
@@ -150,8 +206,9 @@ int main() {
           "primary: one attempt logged, the buffer given back");
   }
   { FakeNet n; n.plan = {{PXF_OK, http200(coinbase(PX_RATES_MAX_BYTES)), true}};
-    check(run(n, a) == PXP_COINBASE && n.asked.size() == 1,
-          "primary: a body at Coinbase's ceiling (32,768 B) is still Coinbase"); }
+    char l[120]; snprintf(l, sizeof l, "primary: a body at Coinbase's ceiling (%d B) is still Coinbase",
+                          (int)PX_RATES_MAX_BYTES);
+    check(run(n, a) == PXP_COINBASE && n.asked.size() == 1, l); }
   { FakeNet n; n.plan = {{PXF_OK, http200(coinbase(PX_RATES_MAX_BYTES), true), true}};
     check(run(n, a) == PXP_COINBASE && n.asked.size() == 1,
           "primary: ...and chunked, framing within the header room"); }
@@ -267,11 +324,93 @@ int main() {
     check(!strcmp(r, "NO ANSWER"), "sync row: both failed: NO ANSWER"); }
 
   // ---- caps: separate, headers on top of each body ceiling ----
+  // Lead's ruling (Dec 19): Coinbase's body ceiling 48 KiB, BitPay's 16 KiB,
+  // so the buffers asked for are 53,249 B and 20,481 B (the cap + the NUL).
   { FakeNet n; n.plan = {{PXF_DNS, "", true}, {PXF_DNS, "", true}};
     run(n, a);
     check(n.caps.size() == 2 && n.caps[0] == PX_RATES_MAX_BYTES + PX_HEADER_ROOM &&
-          n.caps[1] == PX_BITPAY_MAX_BYTES + PX_HEADER_ROOM && PX_RATES_MAX_BYTES == 32768 &&
-          PX_BITPAY_MAX_BYTES == 16384, "caps: 32 KiB + headers for Coinbase, 16 KiB + headers for BitPay"); }
+          n.caps[1] == PX_BITPAY_MAX_BYTES + PX_HEADER_ROOM && PX_RATES_MAX_BYTES == 49152 &&
+          PX_BITPAY_MAX_BYTES == 16384 && PX_HEADER_ROOM == 4096,
+          "caps: 48 KiB + 4 KiB of headers for Coinbase, 16 KiB + 4 KiB for BitPay");
+    check((n.sizes == std::vector<size_t>{53249, 20481}),
+          "caps: the buffers asked for are 53,249 B (Coinbase) and 20,481 B (BitPay)"); }
+
+  // ---- the answers Coinbase serves now: long rates, a bigger body ----
+  { const std::string obs = coinbaseObserved(28242);
+    FakeNet n; n.plan = {{PXF_OK, http200(obs), true}};
+    char l[160];
+    snprintf(l, sizeof l, "primary: the observed long rates (up to %zu characters) in a %zu B answer: "
+             "Coinbase, all twenty, zero BitPay calls", maxRateLen(), obs.size());
+    check(run(n, a) == PXP_COINBASE && n.asked.size() == 1 && isObserved() && n.live == 0, l); }
+  { FakeNet n; n.plan = {{PXF_OK, http200(coinbaseObserved(PX_RATES_MAX_BYTES), true), true}};
+    check(run(n, a) == PXP_COINBASE && n.asked.size() == 1 && isObserved(),
+          "primary: the observed long rates in a body at the ceiling, chunked: Coinbase"); }
+
+  // ---- the edges: the cap is the body's ceiling + the header room, and the
+  // parser holds the body to its ceiling again. Each refusal goes to BitPay
+  // once, with Coinbase's buffer given back before BitPay's is taken. ----
+  struct Edge { const char *label; size_t body, head; int want; int cbPhase; };
+  const size_t C = PX_RATES_MAX_BYTES, R = PX_HEADER_ROOM;
+  const size_t cbBuf = pxRespCap(PXP_COINBASE) + 1, bpBuf = pxRespCap(PXP_BITPAY) + 1;   // + the NUL
+  const std::vector<Edge> edges = {
+    {"body at the ceiling, headers filling the room: the answer is exactly the cap", C, R, PXP_COINBASE, PXF_OK},
+    {"body at the ceiling, short headers", C, 120, PXP_COINBASE, PXF_OK},
+    {"a small body with headers past the room (shared, within the cap)", 21529, R + 4000, PXP_COINBASE, PXF_OK},
+    {"body at the ceiling, headers one byte past the room: one byte over the cap", C, R + 1, PXP_BITPAY, PXF_TOO_BIG},
+    {"body one byte past the ceiling, short headers (under the cap)", C + 1, 120, PXP_BITPAY, PXF_REFUSED},
+    {"body one byte past the ceiling, the answer exactly the cap", C + 1, R - 1, PXP_BITPAY, PXF_REFUSED},
+    {"body one byte past the ceiling, the answer one byte over the cap", C + 1, R, PXP_BITPAY, PXF_TOO_BIG},
+    {"body 16 KiB past the ceiling", C + 16384, 120, PXP_BITPAY, PXF_TOO_BIG},
+  };
+  for (const Edge &e : edges) {
+    const std::string ans = http200h(coinbase(e.body), e.head);
+    FakeNet n; n.plan = {{PXF_OK, ans, true}, {PXF_OK, http200(bpLive), true}};
+    int p = run(n, a);
+    bool ok = ans.size() == e.body + e.head && p == e.want && a[0].phase == e.cbPhase && n.live == 0;
+    if (e.want == PXP_COINBASE) ok = ok && n.asked.size() == 1 && isCoinbase() && n.sizes.size() == 1;
+    else ok = ok && n.asked.size() == 2 && isBitpay() && n.liveAt.size() == 2 && n.liveAt[1] == 0 &&
+              (n.sizes == std::vector<size_t>{cbBuf, bpBuf});
+    char l[200];
+    snprintf(l, sizeof l, "edge: %s (%zu + %zu = %zu B, cap %zu): %s, Coinbase %s", e.label, e.body, e.head,
+             ans.size(), pxRespCap(PXP_COINBASE), e.want == PXP_COINBASE ? "Coinbase" : "BitPay",
+             pxPhaseName(e.cbPhase));
+    check(ok, l);
+  }
+  { // BitPay's own edges, after a Coinbase that did not answer
+    const size_t B = PX_BITPAY_MAX_BYTES;
+    std::string at = bitpay(-1, nullptr, B - 200);         // under B, then spaces to B exactly
+    if (at.size() < B) at += std::string(B - at.size(), ' ');
+    FakeNet n; n.plan = {{PXF_CONNECT, "", true}, {PXF_OK, http200h(at, R), true}};
+    check(at.size() == B && run(n, a) == PXP_BITPAY && isBitpay() && n.live == 0,
+          "edge: BitPay, body at its 16 KiB ceiling, the answer exactly its cap: BitPay");
+    FakeNet m; m.plan = {{PXF_CONNECT, "", true}, {PXF_OK, http200h(at, R + 1), true}};
+    check(run(m, a) == PXP_NONE && a[1].phase == PXF_TOO_BIG && untouched() && m.live == 0,
+          "edge: BitPay, one byte over its cap: no price, out[] untouched"); }
+
+  // ---- no memory for the answer: the same path as any other refusal ----
+  { FakeNet n; n.allocFailSize = cbBuf;                  // Coinbase's buffer cannot be had
+    n.plan = {{PXF_OK, http200(bpLive), true}};
+    int p = run(n, a);
+    check(p == PXP_BITPAY && isBitpay() && a[0].phase == PXF_ALLOC && a[0].provider == PXP_COINBASE &&
+          (n.asked == std::vector<int>{PXP_BITPAY}) && (n.started == std::vector<int>{PXP_COINBASE, PXP_BITPAY}) &&
+          (n.sizes == std::vector<size_t>{cbBuf, bpBuf}) && n.live == 0,
+          "alloc: no buffer for Coinbase: it never reaches the radio, BitPay (its own buffer) answers"); }
+  { FakeNet n; n.allocFailSize = bpBuf;                  // Coinbase refused, then BitPay's buffer fails
+    n.plan = {{PXF_OK, http200(coinbase(21529, 19)), true}};
+    int p = run(n, a);
+    check(p == PXP_NONE && untouched() && a[0].phase == PXF_REFUSED && a[1].phase == PXF_ALLOC &&
+          (n.asked == std::vector<int>{PXP_COINBASE}) && n.liveAt.size() == 2 && n.liveAt[1] == 0 && n.live == 0,
+          "alloc: Coinbase refused, no buffer for BitPay: no price, out[] untouched, nothing held"); }
+  { FakeNet n; n.allocFailAt = 0; n.allocFailSize = bpBuf; // neither buffer
+    int p = run(n, a);
+    check(p == PXP_NONE && untouched() && n.asked.empty() && a[0].phase == PXF_ALLOC && a[1].phase == PXF_ALLOC &&
+          n.live == 0, "alloc: no buffer for either: no radio at all, no price, out[] untouched");
+    n.allocFailAt = (size_t)-1; n.allocFailSize = 0;      // the next fetch, with the memory back
+    n.plan = {{PXF_OK, http200(cbLive), true}};
+    p = run(n, a);
+    check(p == PXP_COINBASE && isCoinbase() && (n.asked == std::vector<int>{PXP_COINBASE}) && n.live == 0 &&
+          n.sizes.size() == 3 && n.sizes[2] == cbBuf,
+          "alloc: the next fetch asks Coinbase first again, full size, and takes it: no latch"); }
 
   // ---- the budget split: never more than what is left ----
   bool splitOk = true;

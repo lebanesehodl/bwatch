@@ -28,6 +28,21 @@ MUTANTS = [
      "(p == PXP_COINBASE ? PX_RATES_MAX_BYTES : PX_BITPAY_MAX_BYTES)",
      "(p == PXP_COINBASE ? PX_BITPAY_MAX_BYTES : PX_BITPAY_MAX_BYTES)"),
     ("no header room", H, "#define PX_HEADER_ROOM  4096", "#define PX_HEADER_ROOM  0"),
+    ("Coinbase's transport cap still 32 KiB (the ceiling raised only in the parser)", H,
+     "(p == PXP_COINBASE ? PX_RATES_MAX_BYTES : PX_BITPAY_MAX_BYTES)",
+     "(p == PXP_COINBASE ? 32768 : PX_BITPAY_MAX_BYTES)"),
+    ("the read takes one byte past the cap", "weather.h",
+     "      if (n >= cap) return WXR_TOO_BIG;", "      if (n > cap) return WXR_TOO_BIG;"),
+    ("Coinbase's buffer held until BitPay's attempt is over", H,
+     "  net.release(buf);\n  return ok;",
+     "  static void *held = nullptr;\n"
+     "  if (p == PXP_COINBASE && !ok) { held = buf; return ok; }\n"
+     "  net.release(buf);\n  if (held) { net.release(held); held = nullptr; }\n  return ok;"),
+    ("no buffer for Coinbase ends the fetch (no fallback)", H,
+     "  net.starting(PXP_BITPAY);", "  if (a[0].phase == PXF_ALLOC) return PXP_NONE;\n  net.starting(PXP_BITPAY);"),
+    ("the radio started without a buffer", H,
+     "  if (!buf) { a->phase = PXF_ALLOC; return false; }",
+     "  if (!buf) { a->phase = PXF_ALLOC; size_t z = 0; char none[1]; net.get(p, none, 0, &z, a); return false; }"),
     ("budget split: TCP gets everything", H, "  uint32_t tcp = leftMs / 2;", "  uint32_t tcp = leftMs;"),
     ("budget split: handshake rounded up", H,
      "  unsigned long hs = (leftMs - tcp) / 1000;", "  unsigned long hs = (leftMs - tcp + 999) / 1000;"),
@@ -101,7 +116,11 @@ MUTANTS = [
 
 
 def run(cmd):
-    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    # A test that hangs fails CI too; it must not hang the harness.
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return 124, "TIMEOUT"
     return r.returncode, r.stdout
 
 
