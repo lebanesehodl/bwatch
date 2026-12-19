@@ -105,12 +105,22 @@ CXX="$cxx" python3 "$here/price_path_test.py" "$sketch/BitcoinChronograph.ino" \
 # The dock's local price-age clock must not move either full-feed scheduler.
 CXX="$cxx" python3 "$here/price_dock_test.py" "$sketch/BitcoinChronograph.ino" \
   "$sketch" "$tmp/price_dock"
+# Include the pinned core's actual write retry loop: a slow connect must not
+# leave the request write with its original, longer socket timeout.
+CXX="$cxx" python3 "$here/price_radio_test.py" "$sketch/BitcoinChronograph.ino" \
+  "$sketch" "$libs/ArduinoJson/src" \
+  "$ARDUINO_DIRECTORIES_DATA/packages/esp32/hardware/esp32/$CORE_VERSION/libraries/WiFiClientSecure/src" \
+  "$tmp/price_radio"
 # Send the watch's exact request bytes, then check the live response with its
 # own framing and snapshot parser. This complements (not duplicates) the
 # workflow's body-size/headroom alarms. Network failure must fail CI,
 # not become a passing skip; local skips are explicitly labelled by the script.
 "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
   "$here/px_live_probe.cpp" -o "$tmp/px_live_probe"
+# Offline command stubs supply their own required/optional cases. Do not let
+# a caller's live requirement change those fixtures; the real probe below
+# still receives that requirement (always enabled in GitHub Actions).
+PX_PROBE="$tmp/px_live_probe" PX_LIVE_REQUIRED= "$here/px_live_check_test.sh"
 PX_PROBE="$tmp/px_live_probe" PX_LIVE_REQUIRED="${PX_LIVE_REQUIRED:-${GITHUB_ACTIONS:+1}}" \
   "$here/px_live_check.sh"
 
