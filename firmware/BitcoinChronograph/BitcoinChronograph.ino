@@ -31,6 +31,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <Preferences.h>   // NVS: customer settings survive power loss
+#include <nvs.h>           // the rest flag: IDF calls, every status checked
 #include <WiFiMulti.h>     // roaming: try every saved network
 // (docked mode uses fast HTTP polling — no websocket library needed)
 #include <Bitcoin.h>            // uBitcoin: watch-only address derivation
@@ -41,6 +42,11 @@
 #include "moon.h"               // JOE's moon: its age, worked out on the watch
 #include "weather.h"            // JOE's weather: one place, Open-Meteo, the rules
 #include "weather_roots.h"      // ...and the only roots its TLS trusts
+#include "price_alarm.h"        // the price alerts: TARGET, 24H, STEP
+#include "event_queue.h"        // the event queue's kinds and bookkeeping
+#include "price_input.h"        // the Coinbase answers, checked whole
+#include "rest_guard.h"         // out of charge: when the watch stops
+#include "charge_state.h"       // what the charger is doing, from its pin
 #include "qrcodegen_local.h"    // ricmoo/QRCode, vendored into the sketch
                                 // folder because the ESP32 core ships its
                                 // own qrcode.h that shadows the library
@@ -431,8 +437,9 @@ const char *HASH_URL = "https://mempool.space/api/v1/mining/hashrate/3d";
 //   fetch. NOTE: the watch deep-sleeps, so this fires at fetch cadence
 //   (every FETCH_EVERY_MIN), not at the real block moment — that's the
 //   price of multi-day battery. The Metronome is the realtime sibling.
-// BUZZ_PRICE_STEP: haptic when price moves this many USD from the last
-//   alert anchor. Up = two quick buzzes, down = one long buzz. 0 = off.
+// BUZZ_PRICE_STEP: STEP's USD step out of the box (Alarms > Price): a buzz
+//   when the price moves this many USD from the last STEP buzz. Up = two
+//   quick buzzes, down = one long buzz.
 #define BUZZ_ON_BLOCK   true
 #define BUZZ_PRICE_STEP 1000
 // Timezone lives in the system menu (MENU button -> Timezone),
@@ -475,7 +482,8 @@ static const char FW_ID[] = "FW DEV";
 // Forgetting is catastrophic-but-subtle: rtcMagic's own bytes may not
 // move, the check passes, and only the NEW variables boot as garbage
 // (field crash: RANGE_LB[garbage] = wild pointer, dead PRC mode).
-#define RTC_LAYOUT_MAGIC 0xB17C0157
+#define RTC_LAYOUT_MAGIC 0xB17C0160   // TEST IMAGE ONLY (#42 + #44): its own
+                                      // layout, past #42's 0157 and #44's 0159
 #define PARTIALS_BEFORE_FULL 30   // minute ticks between full face refreshes
 RTC_DATA_ATTR uint32_t rtcMagic     = 0;
 RTC_DATA_ATTR int      dispMode     = 0;
@@ -565,10 +573,14 @@ RTC_DATA_ATTR double   travelPastPrice = 0;   // real price at the travelled
 RTC_DATA_ATTR long     travelPastFor   = -1;  // height, fetched once on
                                               // arrival. The table is only
                                               // the fallback for no network
-RTC_DATA_ATTR bool     resting       = false;  // the cell ran out and the
-                                               // panel is holding its last
-                                               // image; wake only to check
-                                               // whether a charger arrived
+RTC_DATA_ATTR uint8_t  resting       = RESTING_NO;  // the cell ran out (or
+                                               // browned out) and the panel
+                                               // is holding its last image;
+                                               // wake only to check whether
+                                               // a charger arrived. One byte
+                                               // where the bool was: the
+                                               // layout does not move
+                                               // (rest_guard.h)
 RTC_DATA_ATTR uint32_t candleWake    = 0;      // wakeMin each slow tier was
 RTC_DATA_ATTR uint32_t goldWake      = 0;      // last fetched OK; 0 = never
 RTC_DATA_ATTR uint32_t slowWake      = 0;
@@ -582,8 +594,10 @@ RTC_DATA_ATTR long     alarmHeight   = 0;      // block alarm, 0 = off  (NVS)
 RTC_DATA_ATTR uint16_t feeAlarm      = 0;      // sat/vB, 0 = off       (NVS)
 RTC_DATA_ATTR bool     feeArmed      = true;   // false after firing, until
                                                // fees rise well above again
-RTC_DATA_ATTR uint8_t  evQueue       = 0;      // EV_* bits waiting to be seen
-RTC_DATA_ATTR uint8_t  evShown       = 0;      // the one on the glass now
+RTC_DATA_ATTR ev_t     evQueue       = 0;      // EV_* bits waiting to be seen
+RTC_DATA_ATTR ev_t     evShown       = 0;      // the one on the glass now
+static_assert(sizeof(evQueue) == sizeof(ev_t) && sizeof(evShown) == sizeof(ev_t),
+              "the queue must hold every EV_ bit (event_queue.h)");
 RTC_DATA_ATTR uint32_t evWake        = 0;      // wakeMin the last one fired
 RTC_DATA_ATTR long     evCurioH      = 0;      // the curiosity waiting to be seen
 RTC_DATA_ATTR long     evBlockH      = 0;      // what each screen reports,
@@ -654,7 +668,8 @@ RTC_DATA_ATTR int8_t   menuLevel     = 0;      // 0 main, 1 My Watch, 2 Settings
 RTC_DATA_ATTR int8_t   darkFrom      = 20;     // AUTO theme is dark from ...
 RTC_DATA_ATTR int8_t   darkTo        = 7;      // ... to, local hours
 RTC_DATA_ATTR bool     buzzBlock     = BUZZ_ON_BLOCK;   // tick on a new block
-RTC_DATA_ATTR uint16_t priceStep     = BUZZ_PRICE_STEP; // USD per price buzz, 0 off
+RTC_DATA_ATTR uint16_t priceStep     = BUZZ_PRICE_STEP; // STEP in USD (Alarms > Price);
+                                               // pxStepUnit says if it is on
 RTC_DATA_ATTR uint16_t faceHide      = 0;      // bit per face: 1 = left out
 // ---- FIAT MARKETS / FIAT BASKET data (Oct 18): fiat measured in bitcoin ----
 // Markets: last close from FRED (daily), and while NYSE is open a ~15 min
@@ -716,6 +731,7 @@ RTC_DATA_ATTR uint8_t  lastWhy       = 0;      // awake/rest/night, and if awake
                                                // stopped resting says why)
 RTC_DATA_ATTR uint8_t  facePartials  = 0;      // partial face refreshes since
                                                // the last full one
+#define DRAWN_CARD 100                         // drawnMode: the charging card
 RTC_DATA_ATTR int8_t   drawnMode     = -1;     // the face (and WAL view) the
 RTC_DATA_ATTR int8_t   drawnView     = -1;     // panel last showed: a change is
                                                // the big redraw that ghosts
@@ -767,7 +783,9 @@ RTC_DATA_ATTR uint8_t  runProf      = 0;    // and the battery profile
 RTC_DATA_ATTR int16_t  restHrsShown = -2;   // hours printed on the rest face
 RTC_DATA_ATTR int8_t   chgFromPct   = -1;   // level when the cable went in
 RTC_DATA_ATTR uint32_t chgFromT     = 0;    // RTC time then (0: not charging)
-RTC_DATA_ATTR bool     chgLearned   = false;// this charge already measured
+RTC_DATA_ATTR bool     chgLearned   = false;// a FULL seen on this plug-in (the
+                                             // rate is learned from it when the
+                                             // charge was long enough)
 RTC_DATA_ATTR int8_t   shownBattPct = -1;   // last percentage About printed.
                                            // held monotonic while discharging:
                                            // a voltage-derived figure jitters,
@@ -858,6 +876,33 @@ RTC_DATA_ATTR float   fxRate[NUM_CUR] = {0};
 // one shared integer, and clicking FEE's tier silently re-aimed the
 // halving almanac two epochs deep ("1.5625 halving in 2037").
 RTC_DATA_ATTR uint8_t  cellSel[NUM_MODES] = {0};
+
+// ---- the price alerts (Dec 18), in Alarms > Price; price_alarm.h decides ----
+// The settings are kept in flash (loadPrefs/savePrefs), like the block and fee
+// alarms; the 24H latches and what each card reports live here. STEP's USD
+// step is priceStep above, and its anchor priceAnchor.
+RTC_DATA_ATTR uint32_t pxTgtUsd      = 0;            // TARGET, whole USD, 0 off (NVS)
+RTC_DATA_ATTR uint8_t  pxTgtDir      = 0;            // PX_ABOVE / PX_BELOW      (NVS)
+RTC_DATA_ATTR uint16_t px24Pct10     = 0;            // 24H, tenths of a %, 0 off (NVS)
+RTC_DATA_ATTR uint8_t  pxStepUnit    = PX_STEP_USD;  // STEP: off / USD / %      (NVS)
+RTC_DATA_ATTR uint16_t pxStepPct10   = PX_PCT10_DEF; // STEP in %, tenths        (NVS)
+RTC_DATA_ATTR uint8_t  px24State     = 0;            // 24H's latches: PX24_*
+RTC_DATA_ATTR bool     dayAgoFull    = false;        // dayAgoUsd is a day-ago
+                                                     // close (pxSelectDayAgo)
+RTC_DATA_ATTR float    evPxSeen      = 0;            // the TARGET card: the price
+RTC_DATA_ATTR uint32_t evPxAt        = 0;            // seen, the target, which
+RTC_DATA_ATTR uint8_t  evPxDir       = 0;            // way, and when (UTC), kept
+RTC_DATA_ATTR uint32_t evPxT         = 0;            // when it rang, like evFee
+RTC_DATA_ATTR float    ev24Seen      = 0;            // the 24H card: the price
+RTC_DATA_ATTR float    ev24From      = 0;            // seen, the close a day back,
+RTC_DATA_ATTR uint16_t ev24At        = 0;            // the threshold, which way,
+RTC_DATA_ATTR int8_t   ev24Dir       = 0;            // and when (UTC)
+RTC_DATA_ATTR uint32_t ev24T         = 0;
+RTC_DATA_ATTR PxDayRefs dayRefs      = {};           // the hourly closes near
+                                                     // 24 h back, from the last
+                                                     // accepted candle answer:
+                                                     // the day-ago price is chosen
+                                                     // from them at every price
 
 // A tap during a wallet scan used to be missed: pressedButton() reads the pins
 // at that instant, and it is only called once per address — between two HTTPS
@@ -1157,21 +1202,62 @@ public:
     return false;
   }
 
-  // price-step haptics, shared by periodic fetches and live docked feed
-  void priceBuzzCheck() {
-    // the $1000-step anchor tracks USD ALWAYS, whatever the face is
-    // displaying — so switching to yen doesn't mute the wrist, and a
-    // currency jump can never masquerade as a price move
-    float p = fxRate[0] > 0 ? fxRate[0] : btcPrice;
-    if (priceStep == 0 || p <= 0) return;
-    if (priceAnchor <= 0) { priceAnchor = p; return; }  // arm only
-    if (p - priceAnchor >= priceStep) {
-      priceAnchor = p;
+  // The price alerts (TARGET, 24H, STEP: price_alarm.h), from the periodic
+  // fetch and the dock's own price poll. usd is the USD price the answer that
+  // just came in carried (readRates' usdNow), or 0. Never a rate kept from an
+  // older answer: the step buzz used to run after a failed fetch, on whatever
+  // RTC memory still held. Never the display currency either (btcPrice is
+  // fxRate[curIdx]): USD always, so switching to yen cannot look like a move.
+  // One buzz at most, the alarm's before STEP's; each alert keeps its state.
+  // One observation: this USD price at one UTC time. The day-ago close is
+  // chosen for that time (from dayRefs, while the candles are at most
+  // PX24_FRESH_MIN old), and PRC's 24H is published from this price on that
+  // close here, with the alert, not in a second call at another moment
+  // (a separate refresh24h() once ran earlier in fetchAll, for an earlier
+  // time, and left PRC beside a close it had not used).
+  // No close: PRC says --, 24H waits, TARGET and STEP still judge the price.
+  void priceObserved(float usd) {
+    if (!pxUsable(usd)) return;
+    uint32_t now = rtcUtcNow();                  // the one time for this price
+    Px24Pair pair = px24Pair(&dayRefs, usd, now, px24DayOk(true, candleWake, wakeMin));
+    dayAgoUsd    = pair.day;                     // published together: PRC,
+    dayAgoFull   = pair.ok;                      // the screens and the alert
+    btcChange24h = pair.pct;                     // all show this one pair
+    PxState st = { pxTgtUsd, pxTgtDir, px24Pct10, px24State,
+                   pxStepUnit, priceStep, pxStepPct10, priceAnchor };
+    PxResult r = pxObserve(&st, usd, pair.day, pair.ok);
+    pxTgtUsd = st.tgtUsd; px24State = st.p24State; priceAnchor = st.anchor;
+    if (r.d24 || r.step)
+      Serial.printf("[price] %.0f: 24h %d step %d (anchor %.0f)\n",
+                    usd, r.d24, r.step, priceAnchor);
+    if (r.target || r.d24) {
+      uint32_t utc = now;                        // when, for the card
+      if (r.target) {
+        evPxSeen = usd; evPxAt = r.targetAt; evPxDir = r.targetDir; evPxT = utc;
+        savePrefs();                             // it rings once: off in flash
+        fireEvent(EV_PRICE, true);
+      }
+      if (r.d24) {
+        ev24Seen = usd; ev24From = pair.day; ev24At = px24Pct10;
+        ev24Dir = (int8_t)r.d24; ev24T = utc;
+        fireEvent(EV_P24, true);
+      }
+    }
+    // the one buzz, here rather than in fireEvent: two cards from one price
+    // are one alarm
+    if (r.buzz == PX_BUZZ_ALARM) {
+      playEventBuzz(EVB_PRICE);
+    } else if (r.buzz == PX_BUZZ_UP) {
       vibMotor(75, 4); delay(160); vibMotor(75, 4);   // two quick: up
-    } else if (priceAnchor - p >= priceStep) {
-      priceAnchor = p;
+    } else if (r.buzz == PX_BUZZ_DOWN) {
       vibMotor(75, 14);                               // one long: down
     }
+  }
+
+  // Unix time now, from the RTC (which keeps UTC plus the fixed gmtOffset)
+  uint32_t rtcUtcNow() {
+    tmElements_t t; RTC.read(t);
+    return (uint32_t)(makeTime(t) - settings.gmtOffset);
   }
 
   // parse /api/v1/blocks extras, HEIGHT-STAMPED: the extras indexer
@@ -1282,23 +1368,29 @@ public:
   // (the %% GOLD ratio is currency-invariant, so USD on both legs)
   // Read BTC in every currency we speak out of Coinbase's exchange-rates
   // answer. The filter names only ours: the full answer is ~170 rates.
-  bool readRates(HTTPClient &http) {
-    JsonDocument filter;
-    for (int i = 0; i < NUM_CUR; i++) filter["data"]["rates"][CUR_CODES[i]] = true;
-    JsonDocument doc;
+  // usdNow: the USD price THIS answer carried, or 0. The return value says
+  // there is a USD rate at all, which an older answer can still provide; the
+  // price alerts act only on usdNow. pxParseRates (price_input.h) takes only
+  // an answer that prices BTC, one JSON object, each rate one whole number:
+  // atof() read "94000oops" as 94000, and "currency":"USD" as BTC at $1.
+  bool readRates(HTTPClient &http, float *usdNow) {
+    *usdNow = 0;
     // getString, NOT getStream: Coinbase answers chunked, and the
     // raw stream includes chunk-size headers the parser chokes on
     // (field: "price is 0 in all currencies")
-    if (deserializeJson(doc, http.getString(),
-                        DeserializationOption::Filter(filter))) return false;
-    for (int i = 0; i < NUM_CUR; i++) {
-      float r = atof(doc["data"]["rates"][CUR_CODES[i]] | "0");
-      if (r > 0) fxRate[i] = r;
+    String body = http.getString();
+    float fresh[NUM_CUR];
+    if (!pxParseRates(body.c_str(), body.length(), CUR_CODES, NUM_CUR, fresh)) {
+      Serial.println("[fx] rates refused: not a BTC price answer");
+      return false;
     }
+    for (int i = 0; i < NUM_CUR; i++) if (fresh[i] > 0) fxRate[i] = fresh[i];
+    *usdNow = fresh[0];
     return fxRate[0] > 0;
   }
 
-  bool fetchRates(bool ownRadio, bool wantGold = true) {
+  bool fetchRates(bool ownRadio, bool wantGold, float *usdNow) {
+    *usdNow = 0;
     if (ownRadio && !myConnectWiFi()) return false;
     WiFiClientSecure client; client.setInsecure();
     bool ok = false;
@@ -1306,7 +1398,7 @@ public:
       if (http.begin(client, "https://api.coinbase.com/v2/"
                              "exchange-rates?currency=BTC")
           && http.GET() == 200) {
-        ok = readRates(http);
+        ok = readRates(http, usdNow);
       }
       http.end(); }
     if (wantGold) { // gold, USD: XAU spot x ~6.95B above-ground ounces (216k
@@ -1338,41 +1430,45 @@ public:
     if (!http.begin(client, "https://api.exchange.coinbase.com/products/"
                             "BTC-USD/candles?granularity=3600") ||
         http.GET() != 200) { http.end(); return false; }
-    String body = http.getString();   // de-chunked by HTTPClient —
-    float closes[24]; int nc = 0;     // the raw stream interleaves
-    int depth = 0, field = 0, nl = 0; // chunk headers with the JSON
-    char num[16];
-    for (unsigned int bi = 0; bi < body.length() && nc < 24; bi++) {
-      char c = body[bi];
-      if (c == '[') { depth++; if (depth == 2) { field = 0; nl = 0; } }
-      else if (c == ']') {
-        if (depth == 2 && field == 4 && nl > 0) {
-          num[nl] = 0; closes[nc++] = atof(num); nl = 0;
-        }
-        if (--depth <= 0) break;
-      }
-      else if (c == ',' && depth == 2) {
-        if (field == 4 && nl > 0) { num[nl] = 0; closes[nc++] = atof(num); nl = 0; }
-        field++;
-      }
-      else if (depth == 2 && field == 4 && nl < 15 &&
-               ((c >= '0' && c <= '9') || c == '.' || c == '-'))
-        num[nl++] = c;
+    String body = http.getString();   // de-chunked by HTTPClient: the
+    http.end();                       // raw stream interleaves chunk
+                                      // headers with the JSON
+    // The whole answer, every row, before anything is kept
+    // (pxParseCandles): six numbers a row, a real close, nothing cut off or
+    // after it. A refused answer leaves the chart and candleWake alone.
+    PxCandles c;
+    PxDayRefs refs;
+    float base = 0;
+    bool full = false;
+    uint32_t now = rtcUtcNow();
+    if (!pxAcceptCandles(body.c_str(), body.length(), now, &c, &refs, &base, &full)) {
+      Serial.println("[chart] candles refused");
+      return false;
     }
-    http.end();
-    if (nc < 2) { Serial.println("[chart] candles FAIL"); return false; }
     // rows arrive newest-first: resample to the sparkline, oldest->newest
+    int nc = c.rows < PX_SPARK_ROWS ? c.rows : PX_SPARK_ROWS;
     for (int i = 0; i < SPARK_POINTS; i++) {
       int idx = (int)((long)i * (nc - 1) / (SPARK_POINTS - 1));
-      spark[i] = closes[nc - 1 - idx];
+      spark[i] = c.close[nc - 1 - idx];
     }
     sparkHead = 0;
-    float first = closes[nc - 1], last = closes[0];
-    if (first > 0) btcChange24h = ((last - first) / first) * 100.0f;
-    if (first > 0) dayAgoUsd = first;   // fetchAll moves the %% with the price
-    Serial.printf("[chart] %d candles, 24h %.2f%%\n", nc, btcChange24h);
-    return true;   // the %% is USD-derived and reused for every
-  }                // currency: fiat drift is ~0.3pp, invisible at 1dp
+    // The day-ago price, for PRC's 24H and the 24H alert alike: a close at
+    // now - 24 h, or the nearer of the two an hour apart around it
+    // (pxSelectDayAgo; a row closes an hour after its start). The 24th
+    // row's close (the old baseline) was ~22.5 h back. Only the closes near
+    // 24 h back are kept here; the chart and these are all a candle answer
+    // changes. PRC's 24H stays the last fresh price's pair (dayAgoUsd,
+    // dayAgoFull, btcChange24h) until priceObserved(fresh USD) chooses from
+    // these for its own time and publishes the next one. Publishing here, from
+    // the newest close, once moved PRC's percent while the price shown stayed
+    // put when the rates failed after it (Bitcoin's candle-only review of
+    // d9ca036). An answer with no close near 24 h back leaves none to choose:
+    // the next price publishes 0, PRC says --, and 24H waits.
+    dayRefs = refs;
+    Serial.printf("[chart] %d candles (%d kept), day ago at this fetch %s %.2f%s\n",
+                  c.total, c.rows, base > 0 ? "" : "NONE", base, full ? "" : " (none)");
+    return true;
+  }
 
   // ---------------- data ----------------
   // the fetch tiers' clock: wakeMin, but never 0, which means "never"
@@ -1605,7 +1701,9 @@ public:
 
     if (tierDue(candleWake, CANDLES_EVERY_MIN, all) && fetchCandles(client))
       candleWake = tierStamp();                    // chart + the day-ago close
-    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all)))
+    float usdNow = 0;                              // this answer's USD, for the
+                                                   // price alerts (0: none came)
+    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow))
       haveData = ok = true;                        // all six (+ gold when due)
     if (syncOn) {
       char t[24];
@@ -1614,10 +1712,8 @@ public:
       syncStep(SY_PRICE, ok ? t : "NO ANSWER", ok ? 1 : 2);
       syncStep(SY_TIP, "MEMPOOL", 0);
     }
-    // the 24h change follows the live price between chart fetches: today's
-    // price against the cached close from a day ago
-    if (dayAgoUsd > 0 && fxRate[0] > 0)
-      btcChange24h = ((fxRate[0] - dayAgoUsd) / dayAgoUsd) * 100.0f;
+    // PRC's 24H follows the live price between chart fetches: published by
+    // priceObserved(usdNow) below, with the alerts, for one time and price
 
     if (tierDue(fngWake, FNG_EVERY_MIN, all)) {
       HTTPClient http; http.setConnectTimeout(4000);
@@ -1761,8 +1857,8 @@ public:
       lastBuzzHeight = blockHeight;
       vibMotor(75, 4);                       // one short tick: new block(s)
     }
-    priceBuzzCheck();
-    return ok;
+    priceObserved(usdNow);                   // TARGET, 24H, STEP: only on a
+    return ok;                               // price that came in just now
   }
 
   // Has the watch moved since the last wake? One accelerometer sample per
@@ -2325,7 +2421,19 @@ public:
       darkFrom = (df >= 0 && df < 24) ? df : 20;
       darkTo   = (dt >= 0 && dt < 24) ? dt : 7; }
     buzzBlock = p.getBool("hBlk", BUZZ_ON_BLOCK);
-    priceStep = p.getUShort("hPrc", BUZZ_PRICE_STEP);
+    // the price alerts (Dec 18). STEP's unit is stored, never guessed from
+    // the number; only a watch from before has "hPrc" alone (USD, 0 = off)
+    { PxStepPrefs sp = pxStepDecode(p.isKey("hPrU"), p.getUChar("hPrU", 0),
+                                    p.getUShort("hPrV", PX_USD_DEF),
+                                    p.getUShort("hPrP", PX_PCT10_DEF),
+                                    p.getUShort("hPrc", BUZZ_PRICE_STEP));
+      pxStepUnit = sp.unit; priceStep = sp.usd; pxStepPct10 = sp.pct10; }
+    pxTgtUsd = p.getULong("alP", 0);
+    pxTgtDir = p.getUChar("alPd", 0);
+    if (pxTgtUsd < PX_TGT_MIN || pxTgtUsd > PX_TGT_MAX ||
+        (pxTgtDir != PX_ABOVE && pxTgtDir != PX_BELOW)) pxTgtUsd = 0;
+    px24Pct10 = p.getUShort("al24", 0);
+    if (px24Pct10 > PX_PCT10_MAX) px24Pct10 = 0;
     faceHide  = p.getUShort("face", 0);
     // Saved in an older face order? Re-map it bit by bit, by face. v1 had
     // no MEM (it starts shown); v2 had MEM after HLV; v3 had no FIAT faces
@@ -2403,7 +2511,14 @@ public:
     p.putChar("dFrom", darkFrom);
     p.putChar("dTo", darkTo);
     p.putBool("hBlk", buzzBlock);
-    p.putUShort("hPrc", priceStep);
+    p.putUChar("hPrU", pxStepUnit);        // STEP: unit and both values,
+    p.putUShort("hPrV", priceStep);        // so each unit keeps its own
+    p.putUShort("hPrP", pxStepPct10);
+    p.putUShort("hPrc", pxStepLegacy(pxStepUnit, priceStep));   // for an
+                                           // older image: a USD step or off
+    p.putULong("alP", pxTgtUsd);
+    p.putUChar("alPd", pxTgtDir);
+    p.putUShort("al24", px24Pct10);
     p.putUShort("face", faceHide);
     p.putUChar("faceV", 4);
     p.putUChar("batt", battProfile);
@@ -5058,54 +5173,72 @@ public:
     }
   }
 
+  // The cable came out. This plug-in ends here, whether or not anything was
+  // drawn while it was out: chargeState() is the one place that always sees
+  // it. Before, only an on-cell battery figure ended it, so a replug before
+  // any draw carried the last plug-in over, chgLearned's 100% included, onto
+  // an IC that said nothing (A's review of #47). The next figure on the cell
+  // is measured afresh, and it is also where this run on the cell starts.
+  void cableOut() {
+    chgFromT = 0; chgFromPct = -1; chgLearned = false;
+    shownBattPct = -1;
+    runStartT = rtcNow(); runStartPct = -1; runProf = battProfile;
+  }
+
+  // The cable has been seen to go: end the plug-in and forget what the IC
+  // said during it. chargeState()'s unplug branch and the dock's debounced
+  // exit both come here, so every observed disconnect resets the same
+  // history. The dock used to leave on its own pin reads, and a replug before
+  // the next chargeState() then inherited FULL and 100% (Bitcoin's review of
+  // 15ac37e). usbSeenWake = 0 also restarts chargeState()'s settle clock.
+  void cableGone() {
+    if (usbSeenWake != 0 || chgFromT != 0 || chgLearned) cableOut();
+    usbSeenWake = 0;
+    chgSeenOn = false;
+    plugInNow = false;
+    dockAsked = false;               // a DOWN on the card was for that plug-in
+  }
+  // The cable was first seen and no dock check or face draw has run since
+  // (chargeState() sets it; dockedLoop(), the end of drawFaceBody() and
+  // cableGone() clear it). Not RTC: a later wake, or a later press in this
+  // run, is not the plug-in, so a button held then is a press, not "held
+  // while plugging in".
+  bool plugInNow = false;
+
   // one battery model for the whole firmware: the glyph on the face and the
   // number in About read from this, so they cannot drift apart.
   // LiPo under a light load, approximated piecewise — the cell spends most
   // of its life on the flat part of the curve, so a straight 3.3-4.2 line
   // reports "half empty" while the watch is really near full.
-  // 0 = running on the cell, 1 = charging, 2 = on charge and terminated.
-  //
-  // The status line is read with a pull-up, so an UNCONNECTED pin also reads
-  // HIGH — indistinguishable from "charge complete". A watch plugged in at
-  // 71% would then claim to be full instantly, which is what it did. So HIGH
-  // only counts as terminated when the cell's voltage agrees; otherwise we
-  // assume charging, which is the safe reading and true far more often.
+  // CS_CELL (0) on the cell, CS_CHARGING (1), CS_FULL (2) the IC charged
+  // and stopped, CS_UNKNOWN (3) cable in but the IC says nothing usable.
+  // The decision, and why the voltage has no say in it: charge_state.h.
   int chargeState() {
     static uint32_t usbSeenMs = 0;        // this boot only; millis() resets
     pinMode(USB_DET_PIN, INPUT);
-    if (digitalRead(USB_DET_PIN) != 1) { usbSeenWake = 0; usbSeenMs = 0; chgSeenOn = false; return 0; }
-    if (usbSeenWake == 0) { usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis(); }
+    if (digitalRead(USB_DET_PIN) != 1) {
+      cableGone();
+      usbSeenMs = 0;
+      return chargeVerdict(false, false, chgSeenOn, false);
+    }
+    if (usbSeenWake == 0) {               // the cable, first seen: a plug-in
+      usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis();
+      plugInNow = true;
+    }
     pinMode(CHG_STAT_PIN, INPUT_PULLUP);
     delayMicroseconds(60);
-    if (digitalRead(CHG_STAT_PIN) == LOW) { chgSeenOn = true; return 1; }   // charging
-
-    // CHG_STAT high means "not actively charging", which is true both of a
-    // finished charge and of the first moments after plugging in, before the
-    // IC has started. The voltage cannot break the tie: with USB attached the
-    // ADC reads the charger rail, not the resting cell, so it shows about
-    // 4.2 V the instant the cable goes in whatever the cell holds. That is
-    // why a watch at 60% jumped straight to 100%.
-    //
-    // So a terminated charge has to earn it: the cable has to have been in
-    // for a while, and only then does the voltage get a say.
-    // Two clocks, because neither runs in every case. wakeMin advances only
+    bool low = digitalRead(CHG_STAT_PIN) == LOW;
+    // A LOW then HIGH within the first minutes is a top-off or a glitch, not
+    // yet a finished charge: the cable has to have been in a while. Two
+    // clocks, because neither runs in every case. wakeMin advances only
     // on minute wakes, which stop while the watch is docked; millis() runs
     // while awake but resets on every boot, and a flat cell means a boot.
-    // Either reaching USB_SETTLE_MIN is enough. It was 25, which covered the
-    // IC's start-up many times over and cost a reflash on a full, plugged-in
-    // watch 25 minutes of a low figure: a charge IC starts within seconds of
-    // power, so a status still high minutes later means it has finished (or
-    // the cell is above its recharge threshold, which is full for us).
+    // Either reaching USB_SETTLE_MIN is enough.
     uint32_t onWakes = (wakeMin >= usbSeenWake) ? wakeMin - usbSeenWake : 0;
     uint32_t onMs    = millis() - usbSeenMs;
-    if (onWakes < USB_SETTLE_MIN &&
-        onMs < USB_SETTLE_MIN * 60UL * 1000UL) return 1;           // too soon
-    // A chip that was never seen charging on this plug-in has not finished
-    // a charge: it has not started one (a weak cable, a warm cell). Oct 18:
-    // plugged in at 3.70 V (25%), status idle, rail 3.915 V, and the
-    // calibration lifted that just past 4.05: "full" in 3 minutes. Without a
-    // charge seen, only a cell that is really at the top counts as full.
-    return (battVoltsTrue() >= (chgSeenOn ? 4.05f : 4.15f)) ? 2 : 1;
+    bool settled = onWakes >= USB_SETTLE_MIN ||
+                   onMs >= USB_SETTLE_MIN * 60UL * 1000UL;
+    return chargeVerdict(true, low, chgSeenOn, settled);
   }
 
   // one ADC sample moves a few points on noise; the median of five drops
@@ -5123,9 +5256,7 @@ public:
     return getBatteryVoltage();                   // fall back to the library
   }
 
-  float batteryVolts() {
-    float s[5];
-    for (int i = 0; i < 5; i++) { s[i] = rawVolts(); delay(2); }
+  static float median5(float *s) {
     for (int i = 1; i < 5; i++) {
       float k = s[i]; int j = i - 1;
       while (j >= 0 && s[j] > k) { s[j+1] = s[j]; j--; }
@@ -5134,12 +5265,40 @@ public:
     return s[2];
   }
 
+  float batteryVolts() {
+    float s[5];
+    for (int i = 0; i < 5; i++) { s[i] = rawVolts(); delay(2); }
+    return median5(s);
+  }
+
+  // A sample of the cell (raw, the median of five), or false. On the cable
+  // the ADC reads the charger's rail, and the cable can come and go during a
+  // sample, so chargeState() is asked before and after every one of the five
+  // reads: a cable seen at any point (an edge, a pulse in and out again, or a
+  // cable simply in) refuses the whole sample. Equal states at the two ends
+  // did not prove the reads between them were the cell's (Bitcoin's reviews
+  // of 15ac37e and 3a2a53c). Asking chargeState() rather than the pin keeps
+  // the plug-in history in step with what was seen.
+  bool cellVolts(float &v) {
+    float s[5];
+    for (int i = 0; i < 5; i++) {
+      if (chargeState() != CS_CELL) return false;
+      s[i] = rawVolts(); delay(2);
+    }
+    if (chargeState() != CS_CELL) return false;
+    v = median5(s);
+    return true;
+  }
+
   // the calibrated reading: what the cell would measure if the board's
   // divider matched the library's constant. Everything that reasons about
   // real lithium voltages must use this, not the raw figure.
-  float battVoltsTrue() {
+  float trueVolts(float raw) {
     float f = (battFullV > 3.0f) ? battFullV : 4.20f;
-    return batteryVolts() * (4.20f / f);
+    return raw * (4.20f / f);
+  }
+  float battVoltsTrue() {
+    return trueVolts(batteryVolts());
   }
 
   // the discharge curve, from a calibrated (true) cell voltage to 0..1
@@ -5249,8 +5408,8 @@ public:
   }
 
   float batteryPct() {
-    if (chargeState() == 2) return 1.0f;   // terminated: the guard now lives
-                                           // inside chargeState itself                         // terminated AND the cell agrees
+    if (chargeState() == CS_FULL) return 1.0f;   // the IC charged and stopped
+                                                 // (charge_state.h)
     return curvePct(battVoltsTrue());
   }
 
@@ -5265,12 +5424,25 @@ public:
         minVoltSeen = v; minVoltWake = wakeMin;
         minVoltFlags = (travelActive ? 1 : 0) | (inDocked ? 2 : 0);
       } }
-    int raw     = (int)(batteryPct() * 100.0f + 0.5f);
-    int rounded = ((raw + 2) / 5) * 5;
-    if (rounded > 100) rounded = 100;
-    if (rounded < 0)   rounded = 0;
-    int cs = chargeState();
+    // The figure on the cell comes from a sample of the cell and nothing
+    // else: cellVolts() refuses any sample during which a cable was seen, so
+    // a rail reading is never published as the cell's. Two tries; then, if
+    // the cable is in, the cable's path below (it reads no ADC), and if it
+    // is out but would not hold still, no figure this time rather than a
+    // wrong one.
+    int cs = chargeState(), rounded = 0;
     battEstimated = false;
+    if (cs == CS_CELL) {
+      float v = 0; bool ok = false;
+      for (int tries = 0; tries < 2 && !ok; tries++) ok = cellVolts(v);
+      cs = chargeState();
+      if (ok && cs == CS_CELL) {
+        int raw = (int)(curvePct(trueVolts(v)) * 100.0f + 0.5f);
+        rounded = ((raw + 2) / 5) * 5;
+        if (rounded > 100) rounded = 100;
+        if (rounded < 0)   rounded = 0;
+      } else if (cs == CS_CELL) return -1;
+    }
     if (chgFromT && !timeSane(chgFromT)) { chgFromT = 0; chgFromPct = -1; }
     if (runStartT && !timeSane(runStartT)) runStartT = 0;
     if (cs != 0 && chgFromT == 0) {
@@ -5282,7 +5454,7 @@ public:
       endRun(chgFromPct);
       Serial.printf("[chg] start at %d%%\n", chgFromPct);
     }
-    if (cs == 2) {                                     // the IC says finished
+    if (cs == CS_FULL) {                               // the IC says finished
       // Learn the rate from a real charge: only one with a decent span, so
       // the taper at the end does not dominate, and blended, so one odd
       // charge moves it half way and no further.
@@ -5298,38 +5470,53 @@ public:
                           chgFromPct, mins, r, chgRateCache);
           }
         }
-        chgLearned = true;
       }
+      // Every FULL counts, not only one the rate was learned from: a top-up
+      // after it is still full (FULL / 100% / Topping up), whatever level the
+      // charge started at (Bitcoin's review of #49 at 1734fcb: from above 60%
+      // the top-up read as CHARGING ~95).
+      chgLearned = true;
       shownBattPct = 100; return 100;
     }
-    if (cs == 1) {
-      // Charging. The ADC is on the charger rail, so anything derived from it
-      // describes the cable. Estimate instead, and say so (About shows ~).
-      // Unknown start (a new watch, a wiped log): say so rather than guess.
+    if (cs == CS_CHARGING || cs == CS_UNKNOWN) {
+      // On the cable, not known full. The ADC is on the charger rail, so
+      // anything derived from it describes the cable, and is never shown.
       // Already finished once on this plug-in: this is the IC topping the
       // cell back up after it sagged, not a charge. Still full.
       if (chgLearned) { shownBattPct = 100; return 100; }
+      // UNKNOWN: the IC has said nothing (or stopped before the cable
+      // settled), so there is nothing to estimate from. The figure is the
+      // last reading on battery, as it was when the cable went in, or -1;
+      // it does not move with time on the cable. It is not an estimate, and
+      // not now: the charging card and About label it "On battery", and the
+      // glyph holds it with no bolt (Lead, Dec 18: no animated UNKNOWN
+      // estimate). It was the CHARGING estimate below until the card.
+      // Five-percent steps, as every voltage-derived figure (the log's start
+      // is not rounded).
+      if (cs == CS_UNKNOWN) return chgFromPct < 0 ? -1 : ((chgFromPct + 2) / 5) * 5;
+      // CHARGING: estimate, and say so (About and the card show ~); the
+      // estimate never claims full (CHG_EST_CAP). Unknown start (a new
+      // watch, a wiped log): say so rather than guess.
       if (chgFromPct < 0) return -1;
       float mins = (rtcNow() - chgFromT) / 60.0f;
       if (mins < 0) mins = 0;
       int est = chgFromPct + (int)(chgRate() * mins);
       est = ((est + 2) / 5) * 5;
-      if (est > CHG_EST_CAP) est = CHG_EST_CAP;
       if (est < chgFromPct) est = chgFromPct;
+      // the cap last, so nothing raises it again: plugged in at 100% (or a
+      // start above the cap) is still ~95, an estimate, not a claim of full
+      if (est > CHG_EST_CAP) est = CHG_EST_CAP;
       battEstimated = true;
       return est;
     }
-    if (chgFromT != 0) {
-      // Off the charger: measure the cell afresh. The latch only ever steps
-      // down on the cell, so without this a charge cut short left it stuck at
-      // the level from before the cable went in. (From -1 the latch takes
-      // the best of its first few minutes, battery_latch.h: the cable is
-      // often pulled to go straight into setup, and that first reading
-      // comes after the radio.)
-      chgFromT = 0; chgFromPct = -1;
-      shownBattPct = -1;
-      runStartT = rtcNow(); runStartPct = rounded; runProf = battProfile;
-    }
+    // Off the charger, cableOut() has ended the plug-in and cleared the latch,
+    // so this reading starts afresh (the latch only ever steps down on the
+    // cell, and a charge cut short would otherwise stay at the level from
+    // before the cable went in). It is also the run's first level. From -1
+    // the latch takes the best of its first few minutes (battery_latch.h):
+    // the cable is often pulled to go straight into setup, and that first
+    // reading comes after the radio.
+    if (runStartT && runStartPct < 0) runStartPct = rounded;
     return battOnCell(shownBattPct, battWin, rounded, rtcNow() / 60);
   }
 
@@ -5349,7 +5536,7 @@ public:
     bool known = (shown >= 0);           // -1: charging with nothing to go on
     float pct = known ? shown / 100.0f : 0.0f;
     int cs = chargeState();
-    bool charging = (cs == 1);           // the bolt means charging, not plugged in
+    bool charging = (cs == CS_CHARGING); // the bolt means charging, not plugged in
 
     display.drawRect(x, y, 14, 8, fg());
     display.fillRect(x + 14, y + 2, 2, 4, fg());   // terminal nub
@@ -5430,6 +5617,53 @@ public:
   // halfway through a refresh — it can put up something it meant to say and
   // stop. The height is the one it last saw, which is the point: the chain
   // carried on without it.
+  // ON THE CABLE, DOCK CLOSED: the charging card stands in for the face body
+  // (charge_state.h has the copy and the rules). JOE draws its own full
+  // screen with no status row and never docks, so it keeps its face.
+  bool chargeCardUp() {
+    return !inDocked && dispMode != M_JOE && chargeState() != CS_CELL;
+  }
+  // DOWN on the card asks for the dock; dockedLoop() takes it as it takes a
+  // button held at plug-in. Not RTC: it lives for this wake's draw only.
+  bool dockAsked = false;
+
+  // The card, under the status row the face has already drawn. Every number
+  // on it comes from the watch's own state: the plug-in's time and start
+  // level (chgFromT, chgFromPct) and batteryPctShown(), never the rail.
+  void drawChargeCard() {
+    int cs = chargeState();
+    int pct = batteryPctShown();
+    bool est = battEstimated;
+    long usbMin = (chgFromT && timeSane(chgFromT))
+                    ? (long)((rtcNow() - chgFromT) / 60) : -1;
+    bool cold = (caseTempC != 99 && caseTempC <= 0);  // as the face's warning
+    int start = chgFromPct < 0 ? -1 : ((chgFromPct + 2) / 5) * 5;   // 5% steps
+    ChargeCard c;
+    chargeCard(c, cs, chgSeenOn, chgLearned, pct, est, start, usbMin, cold);
+    display.setTextColor(fg());
+    display.setFont(&FreeMonoBold9pt7b);           // 11 px a character
+    int y = 38;
+    for (int i = 0; i < c.nBig; i++) {
+      int w = (int)strlen(c.big[i]) * 11;
+      display.setCursor(w <= 184 ? 8 : (200 - w) / 2, y);
+      display.print(c.big[i]);
+      y += 21;
+    }
+    display.setFont(NULL);                         // 6 px, drawn from its top
+    y -= 9;
+    for (int i = 0; i < c.nSmall; i++) {
+      display.setCursor(8, y); display.print(c.small[i]);
+      y += 11;
+    }
+    if (c.wifi) { display.setCursor(8, 166); display.print(CARD_WIFI); }
+    // the dock label beside DOWN, the bottom-right button: 9 pt, where the
+    // 6 px font's [ reads as a C
+    display.setFont(&FreeMonoBold9pt7b);
+    display.setCursor(196 - (int)strlen(CARD_DOCK) * 11, 192);
+    display.print(CARD_DOCK);
+    display.setFont(NULL);
+  }
+
   void restingScreen() {
     display.setFullWindow();
     display.fillScreen(GxEPD_BLACK);
@@ -6389,10 +6623,14 @@ public:
     walletPeek = false;               // leaving the wallet ends a peek
   }
 
+  // On the charging card: DOWN is [OPEN DOCK], UP and BACK do nothing (the
+  // faces are on the charger through the dock), MENU is the menu as ever.
   void downPressed() {
+    if (chargeCardUp()) { dockAsked = true; return; }   // the redraw docks
     leaveFace(prevFace(dispMode));
   }
   void upPressed() {
+    if (chargeCardUp()) return;
     pinMode(UP_BTN_PIN, INPUT);
     if (heldFor(UP_BTN_PIN, 600)) {   // LONG UP, any face: fetch
       buzz(40, 2);                    // EVERYTHING now
@@ -6506,7 +6744,7 @@ public:
     // MIN/BLK readout are computed from it, so a garbage value moves the
     // 2028 halving by months without anything looking obviously broken.
     avgBlockSec = 600;
-    joeCardsSeen = false; joeLastStep = 0; captivePortal = false; resting = false;
+    joeCardsSeen = false; joeLastStep = 0; captivePortal = false; resting = RESTING_NO;
     chgSeenOn = false;
     for (int i = 0; i < 6; i++) { fiMkt[i] = 0; fiMktBase[i] = 0; fiMktDate[i] = 0; }
     for (int i = 0; i < 6; i++) { fiMkt3[i] = 0; fiMkt10[i] = 0; }
@@ -6525,6 +6763,11 @@ public:
     restState = 0; restPose = 0; sleptSince = 0; stillRun = 0;
     candleWake = 0; goldWake = 0; slowWake = 0; fngWake = 0; dayAgoUsd = 0;
     alarmHeight = 0; feeAlarm = 0; feeArmed = true;   // NVS reloads the alarms
+    pxTgtUsd = 0; pxTgtDir = 0; px24Pct10 = 0;        // (and the price alerts;
+    pxStepUnit = PX_STEP_USD; pxStepPct10 = PX_PCT10_DEF;   // priceStep too)
+    px24State = 0; dayAgoFull = false; dayRefs.n = 0; // the next reading seeds
+    evPxSeen = 0; evPxAt = 0; evPxDir = 0; evPxT = 0;
+    ev24Seen = 0; ev24From = 0; ev24At = 0; ev24Dir = 0; ev24T = 0;
     evQueue = 0; evShown = 0; evWake = 0; evCurioH = 0; evBlockH = 0; evFee = 0; evFeeAt = 0;
     evConfN = 0; evConfSats = 0; evConfBlock = 0; evPaySats = 0; evPayLn = false;
     lateKind = 0; lateIdx = -1; lateBase = 0; lateUntil = 0;
@@ -8331,13 +8574,18 @@ public:
     drawSegTime(12, 63, 32, 72, 8, 6, 10, 0.08f, dt.Hour, dt.Minute);
     display.fillRect(12, 142, 176, 1, fg());
 
-    // the battery as everywhere else, and the steps in a five-place field
+    // the battery as everywhere else, and the steps in a five-place field.
+    // On the cable with no word from the charge IC (UNKNOWN), the figure is
+    // the last one on battery, held (#49), and JOE has no room to say so as
+    // the charging card and About do ("On battery"): it says USB instead,
+    // the word chargeTag() uses. The glyph still holds the level. The state
+    // is read before the figure, as About reads it.
     drawBattery(16, 160);
+    int bcs = chargeState();
     int bp = batteryPctShown();                       // sets battEstimated
-    if (bp >= 0) {
-      display.setCursor(16 + 23, 160);                // clear of the low mark
-      display.printf(battEstimated ? "~%d%%" : "%d%%", bp);
-    }
+    display.setCursor(16 + 23, 160);                  // clear of the low mark
+    if (bcs == CS_UNKNOWN) display.print("USB");
+    else if (bp >= 0) display.printf(battEstimated ? "~%d%%" : "%d%%", bp);
     drawWalker(80, 156);
     uint32_t c; int k = joeStepsNow(&c);
     char lab[16] = "", num[12];
@@ -8388,7 +8636,82 @@ public:
     }
     if (!prePaint) menuOnGlass = false;
   }
+  // How this run began, until the out-of-charge check has acted on it, and
+  // what flash said about a rest (rest_guard.h). Not RTC: every wake starts
+  // a new run.
+  bool restRunAsked = false;
+  uint8_t restRun = RUN_WAKE, restKept = KEPT_NONE;
+  // The rest in flash (NVS "btcchrono"/REST_KEY), so a reset that reloads
+  // RTC memory cannot end it. Through the IDF calls, not Preferences: its
+  // getUChar() returns the default on a failed open or read (core 2.0.17
+  // Preferences.cpp:345-356), and here a failure must hold, not release.
+  // Limit: the core erases the whole NVS partition before setup() when it
+  // finds no free pages or a newer format (esp32-hal-misc.c:250-263). That
+  // takes this flag with the Wi-Fi and wallet settings, and an erased store
+  // cannot be told from a new one; keptFrom() holds both until USB.
+  uint8_t loadRest() {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("btcchrono", NVS_READONLY, &h);
+    if (e != ESP_OK) {
+      Serial.printf("[batt] rest flag: open %s, held as a rest\n", esp_err_to_name(e));
+      return keptFrom(false, false, false, 0);
+    }
+    uint8_t v = 0;
+    esp_err_t g = nvs_get_u8(h, REST_KEY, &v);
+    nvs_close(h);
+    uint8_t k = keptFrom(true, g == ESP_ERR_NVS_NOT_FOUND, g == ESP_OK, v);
+    if (k == KEPT_UNSURE)
+      Serial.printf("[batt] rest flag: read %s (%u), held as a rest\n", esp_err_to_name(g), v);
+    return k;
+  }
+  // true only when the value is set AND committed
+  bool storeRest(uint8_t v) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("btcchrono", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+      e = nvs_set_u8(h, REST_KEY, v);
+      if (e == ESP_OK) e = nvs_commit(h);
+      nvs_close(h);
+    }
+    if (e != ESP_OK)
+      Serial.printf("[batt] rest flag: writing %u failed (%s)\n", v, esp_err_to_name(e));
+    return e == ESP_OK;
+  }
+  // A rest ends the run here, whoever drew: nothing after the check may
+  // draw, buzz or start the radio. Watchy's showWatchFace() is not virtual,
+  // so on a reset, returning from the draw would run the library's own full
+  // refresh and buzz (Watchy.cpp:90-91) on the weak cell. Its deepSleep()
+  // does not return; the wake sources are cleared first, as its reset path
+  // does (Watchy.cpp:93).
+  void restSleep() {
+    Serial.flush();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    deepSleep();
+  }
+  // The button path's hold, at the handler's entry and at every step of its
+  // fast loop: true when a rest is up and the press must stop. On USB the
+  // rest ends, flash first (rest_guard.h).
+  bool restStopsPress() {
+    if (resting == RESTING_NO) return false;
+    return restHoldsButtons(resting, chargeState() != 0,
+                            [this](uint8_t v) { return storeRest(v); });
+  }
+  // DOWN's dock ask (dockAsked) lives for one draw: whichever way the draw
+  // leaves (the QR views, an event card, a rest, the wallet sweep, the dock
+  // gate at the bottom), it ends here. A stale ask outliving its draw opened
+  // the dock on a later silent replug with no new DOWN (Bitcoin's review of
+  // #49 at f7b5fe4). cableGone() ends it too.
+  // The plug-in's held-button chance (plugInNow) ends here as well: it
+  // belongs to the first draw after the cable was seen, whether or not that
+  // draw reached the dock gate. A draw that skipped it (back from the menu,
+  // where guiState is still the menu's until showWatchFace() has drawn) left
+  // the chance to a later UP or BACK in the same run (Bitcoin, 9262d41).
   void drawFaceBody() {
+    drawFaceBodyOnce();
+    dockAsked = false;
+    plugInNow = false;
+  }
+  void drawFaceBodyOnce() {
     sanitizeState();
     if (shipMode) {                     // USB in: out of the box. Anything else
       if (usbPresent()) { leaveShipMode("usb"); bootGenesis(); firstStartWifi(); }
@@ -8399,19 +8722,32 @@ public:
     // Out of charge: put up the resting screen once and stop. Checked before
     // anything else is drawn, because a panel refresh at 3.3 V is exactly
     // what browns the chip out mid-frame and leaves half an image on the
-    // glass. Once resting, wakes only look for a charger.
+    // glass. Once resting, wakes only look for a charger: a rest holds until
+    // USB, whatever the cell reads later and through any reset, or the
+    // rebound starts the radio again on a cell that cannot carry it (Dec 18
+    // and 19: a reset loop on #42 until the cell was flat). A brownout reset
+    // on the cell rests too. The decision and its cases: rest_guard.h.
     {
-      int cs = chargeState();
-      if (cs != 0 && resting) {           // plugged in: back to life
-        resting = false;
-      } else if (cs == 0 && battVoltsTrue() < 3.36f &&
-                 // a cold cell sags without being empty: believe it only
-                 // when the next wake reads low too
-                 // (once resting, stay: the count would wrap at 255)
-                 (tempMode != TEMP_COLD || resting || ++coldLowVolt >= 2)) {
-        if (!resting) { resting = true; restingScreen(); }
-        return;                           // nothing else gets drawn
-      } else if (tempMode == TEMP_COLD && battVoltsTrue() >= 3.36f) coldLowVolt = 0;
+      if (!restRunAsked) {              // once per run: the reason holds
+        restRunAsked = true;            // for all of it (rest_guard.h)
+        esp_reset_reason_t why = esp_reset_reason();
+        restRun = why == ESP_RST_DEEPSLEEP ? RUN_WAKE
+                : why == ESP_RST_BROWNOUT  ? RUN_BROWNOUT : RUN_BOOT;
+        restKept = restRun == RUN_WAKE ? (uint8_t)KEPT_NONE : loadRest();
+      }
+      int g = restGuard(resting, coldLowVolt, chargeState() != 0,
+                        restRun, restKept, tempMode == TEMP_COLD,
+                        [this]() { return battVoltsTrue(); },
+                        [this](uint8_t v) { return storeRest(v); });
+      if (g == RG_PAINT) {              // flash was written first (rest_guard.h)
+        Serial.println(resting == RESTING_BROWNOUT
+          ? "[batt] brownout reset on the cell: resting until a charger"
+          : "[batt] out of charge: resting until a charger");
+        restingScreen();
+      }
+      // nothing else gets drawn, sent or started: no closing partial of a
+      // buffer nobody drew, no library refresh or buzz, no radio
+      if (g != RG_GO) { restSleep(); return; }   // (restSleep does not return)
     }
 
     stepsTick();                        // every face: the day's first wake
@@ -8437,9 +8773,9 @@ public:
     // last hours with 4.1 V readings — and those are the shape of a charge,
     // not a discharge. The log exists to fit the percentage curve, and a
     // curve fitted to that is worse than no curve.
-    if ((wakeMin - vlogWake >= 60 || vlogWake == 0) && chargeState() == 0) {
+    float v = 0;                    // the median of five, of the cell only
+    if ((wakeMin - vlogWake >= 60 || vlogWake == 0) && cellVolts(v)) {
       vlogWake = wakeMin;
-      float v = batteryVolts();     // already the median of five
       vlog[vlogIdx] = (uint8_t)(v * 50.0f);
       // wrap explicitly: the index is a byte, and 256 is not a multiple of
       // the ring, so letting it overflow scrambled the order once in a while
@@ -8587,9 +8923,12 @@ public:
     // bump's sanitizeState(), then updateTempMode() on every good read).
     // If HOT ever comes back, move it into the final else, as COLD is.
     else if (tempMode == TEMP_HOT)  strcpy(tag, "HOT");   // the panel is told 25 C
-    else if (chargeState() != 0) strcpy(tag, "CHG");   // asleep on purpose, so
-                                                       // the cell gets the
-                                                       // charger's current
+    else if (chargeState() != 0)                       // asleep on purpose, so
+      strcpy(tag, chargeTag(chargeState()));           // the cell gets the
+                                                       // charger's current.
+                                                       // CHG only while the IC
+                                                       // says charging; USB
+                                                       // otherwise (charge_state.h)
     else if (!haveData) strcpy(tag, "DEMO");
     else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));
     else {
@@ -8607,7 +8946,11 @@ public:
     display.print(tag);
     if (alarmsArmed()) drawBell(188 - (int)strlen(tag) * 6 - 9, 3);
 
-    if (dispMode == M_WALT && walletView > 0) {
+    // On the cable with the dock closed, the charging card stands in for
+    // the face body (and the QR views); the status row above stays.
+    const bool card = chargeCardUp();
+
+    if (!card && dispMode == M_WALT && walletView > 0) {
       if (walletView == 2) drawLightning();
       else drawReceive();
       // FULL refresh when a QR first goes up: partial updates smear large
@@ -8644,6 +8987,8 @@ public:
 
     qrDrawnIdx = -1;                    // whatever QR was up, it is not now
 
+    if (card) drawChargeCard();
+    else {                             // the face body, to drawModeStrip()
     // FIAT MARKETS / FIAT BASKET: their own upper and lower halves; the
     // divider line and mode strip below are shared
     const bool fiatFace = (dispMode == M_FMKT || dispMode == M_FBSK);
@@ -8951,8 +9296,10 @@ public:
           boxLineRetarget(line2);
         } else {
           cellLabel = "24H %";
-          snprintf(cell, 18, "%s%.1f",
-                   btcChange24h < 0 ? "-" : "", fabs(btcChange24h));
+          if (dayAgoUsd > 0)
+            snprintf(cell, 18, "%s%.1f",
+                     btcChange24h < 0 ? "-" : "", fabs(btcChange24h));
+          else snprintf(cell, 18, "--");   // no day-ago price: no number
         }
       } else if (t == 4 && dispMode == M_HGHT) {
         // what the block carried. The reward says what it paid, the miner
@@ -9004,7 +9351,9 @@ public:
       }
     } else {
       cellLabel = "24H %";
-      snprintf(cell, 18, "%s%.1f", btcChange24h < 0 ? "-" : "", fabs(btcChange24h));
+      if (dayAgoUsd > 0)
+        snprintf(cell, 18, "%s%.1f", btcChange24h < 0 ? "-" : "", fabs(btcChange24h));
+      else snprintf(cell, 18, "--");       // no day-ago price: no number
     }
     if (cellIsText) {
       display.setFont(NULL);
@@ -9228,6 +9577,7 @@ public:
       display.drawFastHLine(6, 179, tx - 10, fg());
       display.drawFastHLine(tx + w + 4, 179, 194 - (tx + w + 4), fg()); }
     drawModeStrip();
+    }                                  // end the face body (not the card)
     // the theme changed since the last paint (DOWN, or AUTO at its hours):
     // a whole-panel flip, which a partial refresh only half drives
     if (!prePaint && themeDark != paintedDark) restExitFull = true;
@@ -9251,9 +9601,14 @@ public:
     // A different face (or WAL view) went up by partial: that is the redraw
     // that leaves the old one showing through. Clean once nobody is looking.
     // Small presses on the same face (UP cycling the box) leave no trace.
-    if (!prePaint && (drawnMode != dispMode || drawnView != walletView)) {
+    // The card going up or coming down swaps most of the panel: a full, as
+    // a JOE card does. drawnMode carries it as DRAWN_CARD (no new RTC state).
+    const int8_t shownMode = card ? DRAWN_CARD : dispMode;
+    if (!prePaint && drawnMode >= 0 && (drawnMode == DRAWN_CARD) != card)
+      restExitFull = true;
+    if (!prePaint && (drawnMode != shownMode || drawnView != walletView)) {
       if (drawnMode >= 0 && !restExitFull) cleanNext = true;
-      drawnMode = dispMode; drawnView = walletView;
+      drawnMode = shownMode; drawnView = walletView;
     }
     if (restExitFull && !prePaint) facePartials = 0;
     if (restExitFull && !prePaint) { // first face after a rest: full refresh,
@@ -9753,8 +10108,6 @@ public:
   enum { OPT_HAPTICS = 0, OPT_BATTERY = 1, OPT_PRIVACY = 2 };
   void optionsScreen(int which) {
     static const char *const ONOFF[2] = { "ON", "OFF" };
-    static const char *const STEPS[4] = { "OFF", "$500", "$1000", "$5000" };
-    static const uint16_t    STEPV[4] = { 0, 500, 1000, 5000 };
     static const char *const PROF[3]  = { "LIVE", "BALANCED", "SAVER" };
     static const char *const PRIV[2]  = { "SHOWN", "HIDDEN" };
     guiState = APP_STATE;
@@ -9766,10 +10119,10 @@ public:
     const char *const *opt[2] = { ONOFF, ONOFF };
     int n[2] = { 2, 2 }, val[2] = { 0, 0 }, rows = 1;
     if (which == OPT_HAPTICS) {
-      title = "Haptics"; rows = 2;
+      // the price buzz moved to Alarms > Price (STEP), Dec 18: one place for
+      // the three price alerts, and a custom step no preset list can hold
+      title = "Haptics";
       lab[0] = "Block"; opt[0] = ONOFF; n[0] = 2; val[0] = buzzBlock ? 0 : 1;
-      lab[1] = "Price"; opt[1] = STEPS; n[1] = 4; val[1] = 2;
-      for (int k = 0; k < 4; k++) if (STEPV[k] == priceStep) val[1] = k;
     } else if (which == OPT_BATTERY) {
       title = "Battery";
       lab[0] = "Mode"; opt[0] = PROF; n[0] = 3; val[0] = battProfile;
@@ -9817,8 +10170,7 @@ public:
         char a[34] = "", b[34] = "";
         if (which == OPT_HAPTICS) {
           snprintf(a, 34, val[0] == 0 ? "A TICK ON EVERY NEW BLOCK" : "NO BLOCK TICK");
-          if (val[1] == 0) snprintf(b, 34, "NO PRICE BUZZ");
-          else             snprintf(b, 34, "A BUZZ EACH %s MOVE", STEPS[val[1]]);
+          snprintf(b, 34, "PRICE BUZZ: ALARMS > PRICE");
         } else if (which == OPT_BATTERY) {
           if (val[0] == BATT_LIVE) {
             // Live follows the chain: 1.5 blocks' worth of time, 10-18 min,
@@ -9855,8 +10207,6 @@ public:
     if (save) {
       if (which == OPT_HAPTICS) {
         buzzBlock = (val[0] == 0);
-        priceStep = STEPV[val[1]];
-        priceAnchor = 0;               // re-arm from the next price heard
       } else if (which == OPT_BATTERY) {
         battProfile = (uint8_t)val[0];
       } else {
@@ -10730,7 +11080,8 @@ public:
   #endif
     // One line a minute while plugged in, readable as a timeline: minutes
     // on the cable, the chip's status pin (0 = charging, 1 = not), the
-    // watch's verdict (1 charging, 2 full), and the estimate on the face.
+    // watch's verdict (1 charging, 2 full, 3 unknown), and the estimate on
+    // the face.
     // The voltages are the charger's rail, not the cell, while plugged in.
     int shown = batteryPctShown();
     long onMin = chgFromT ? (long)(rtcNow() - chgFromT) / 60 : -1;
@@ -11392,11 +11743,13 @@ public:
   }
 
   // ---------------- alarms ----------------
-  enum { EV_BLOCK = 1, EV_FEE = 2, EV_CONF = 4, EV_PAY = 8, EV_CURIO = 16,
-         EV_RETG = 32, EV_HALV = 64, EV_AGE = 128 };
+  // the EV_* kinds and the queue's bookkeeping: event_queue.h
   enum { TRACK_NONE = 0, TRACK_RESOLVE = 1, TRACK_ON = 2 };
 
-  bool alarmsArmed() { return alarmHeight > 0 || feeAlarm > 0; }
+  // the bell: an alarm that will put a card up. STEP never has: it buzzes
+  bool alarmsArmed() {
+    return alarmHeight > 0 || feeAlarm > 0 || pxTgtUsd > 0 || px24Pct10 > 0;
+  }
 
   // A receive QR (on-chain or lightning) belongs to whoever is scanning it.
   // An alarm still buzzes when it fires, but its screen waits until the QR
@@ -11535,9 +11888,30 @@ public:
     return utc + (tzIndex > 0 ? tzOffsetSec(tzIndex, utc) : settings.gmtOffset);
   }
 
-  // ALARMS: two rows, block and fee. UP/DOWN picks a row, MENU edits it,
-  // holding MENU turns it off, BACK leaves. Asleep between presses, home to
-  // the face after a minute, like every other screen now.
+  // One row of an alarm list: a box, its name (and a word on the right), the
+  // setting in large type, one line under it. 44 px, three to a screen.
+  void drawAlarmRow(int r, bool sel, const char *name, const char *right,
+                    const char *v, const char *sub) {
+    int y0 = 26 + r * 48;
+    if (sel) display.fillRect(6, y0, 188, 44, fg());
+    else     display.drawRect(6, y0, 188, 44, fg());
+    display.setTextColor(sel ? bg() : fg());
+    display.setFont(NULL); display.setTextSize(1);
+    display.setCursor(14, y0 + 4); display.print(name);
+    if (right && right[0]) {
+      display.setCursor(186 - (int)strlen(right) * 6, y0 + 4); display.print(right);
+    }
+    display.setTextSize(2);
+    display.setCursor(14, y0 + 14); display.print(v);
+    display.setTextSize(1);
+    if (sub && sub[0]) { display.setCursor(14, y0 + 33); display.print(sub); }
+    display.setTextColor(fg());
+  }
+
+  // ALARMS: three rows, block, fee and price. UP/DOWN picks a row, MENU edits
+  // it, holding MENU turns it off (on PRICE, all three price alerts), BACK
+  // leaves. Asleep between presses, home to the face after a minute, like
+  // every other screen now.
   void alarmsScreen() {
     guiState = APP_STATE;
     pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
@@ -11552,42 +11926,37 @@ public:
       display.setTextColor(fg());
       display.setFont(NULL);
       centerText("ALARMS", 12, NULL);
-      for (int r = 0; r < 2; r++) {
-        int y0 = 28 + r * 68;
-        bool sel = (row == r);
-        if (sel) display.fillRect(6, y0, 188, 62, fg());
-        else     display.drawRect(6, y0, 188, 62, fg());
-        display.setTextColor(sel ? bg() : fg());
-        display.setCursor(14, y0 + 8);
-        display.print(r == 0 ? "BLOCK" : "FEE");
-        char v[20], sub[32]; sub[0] = 0;
-        if (r == 0) {
-          if (alarmHeight > 0) {
-            fmtGrouped(alarmHeight, v, 20);
-            long d = alarmHeight - blockHeight;
-            if (blockHeight <= 0)  sub[0] = 0;
-            else if (d <= 0)       snprintf(sub, 32, "REACHED");
-            else if (d < 144)      snprintf(sub, 32, "IN %ld BLOCKS", d);
-            else {
-              long days = (long)(d * (double)avgBlockSec / 86400.0);
-              if (days < 800) snprintf(sub, 32, "IN ~%ld DAYS", days);
-              else            snprintf(sub, 32, "IN ~%ld YEARS", days / 365);
-            }
-          } else snprintf(v, 20, "OFF");
-        } else {
-          if (feeAlarm > 0) {
-            snprintf(v, 20, "<= %u", feeAlarm);
-            if (feeArmed) snprintf(sub, 32, "SAT/VB");
-            else snprintf(sub, 32, "FIRED - REARMS AT %u+",
-                          feeAlarm + (feeAlarm / 2 > 2 ? feeAlarm / 2 : 2));
-          } else snprintf(v, 20, "OFF");
+      char v[20], sub[32];
+      sub[0] = 0;
+      if (alarmHeight > 0) {
+        fmtGrouped(alarmHeight, v, 20);
+        long d = alarmHeight - blockHeight;
+        if (blockHeight <= 0)  sub[0] = 0;
+        else if (d <= 0)       snprintf(sub, 32, "REACHED");
+        else if (d < 144)      snprintf(sub, 32, "IN %ld BLOCKS", d);
+        else {
+          long days = (long)(d * (double)avgBlockSec / 86400.0);
+          if (days < 800) snprintf(sub, 32, "IN ~%ld DAYS", days);
+          else            snprintf(sub, 32, "IN ~%ld YEARS", days / 365);
         }
-        display.setTextSize(2);
-        display.setCursor(14, y0 + 22); display.print(v);
-        display.setTextSize(1);
-        if (sub[0]) { display.setCursor(14, y0 + 46); display.print(sub); }
-        display.setTextColor(fg());
-      }
+      } else snprintf(v, 20, "OFF");
+      drawAlarmRow(0, row == 0, "BLOCK", "", v, sub);
+      sub[0] = 0;
+      if (feeAlarm > 0) {
+        snprintf(v, 20, "<= %u", feeAlarm);
+        if (feeArmed) snprintf(sub, 32, "SAT/VB");
+        else snprintf(sub, 32, "FIRED - REARMS AT %u+",
+                      feeAlarm + (feeAlarm / 2 > 2 ? feeAlarm / 2 : 2));
+      } else snprintf(v, 20, "OFF");
+      drawAlarmRow(1, row == 1, "FEE", "", v, sub);
+      { bool t = pxTgtUsd > 0, d = px24Pct10 > 0, st = pxStepUnit != PX_STEP_OFF;
+        int on = (int)t + (int)d + (int)st;
+        if (on) {
+          snprintf(v, 20, "%d ON", on);
+          snprintf(sub, 32, "%s%s%s%s%s", t ? "TARGET" : "", t && (d || st) ? " - " : "",
+                   d ? "24H" : "", d && st ? " - " : "", st ? "STEP" : "");
+        } else { snprintf(v, 20, "OFF"); snprintf(sub, 32, "TARGET, 24H AND STEP"); }
+        drawAlarmRow(2, row == 2, "PRICE", "USD", v, sub); }
       centerSmall("MENU EDIT - HOLD MENU OFF", 170);
       centerSmall("UP/DOWN PICK - BACK DONE", 184);
       display.display(true);
@@ -11600,22 +11969,332 @@ public:
         return;
       }
       if (p == BACK_BTN_PIN) { waitAllRelease(); myShowMenu(menuIndex, false); return; }
-      if (p == UP_BTN_PIN || p == DOWN_BTN_PIN) { row ^= 1; waitAllRelease(); continue; }
+      if (p == UP_BTN_PIN)   { row = (row + 2) % 3; waitAllRelease(); continue; }
+      if (p == DOWN_BTN_PIN) { row = (row + 1) % 3; waitAllRelease(); continue; }
       if (p == MENU_BTN_PIN) {
         if (heldFor(MENU_BTN_PIN, 800)) {           // hold: off
           if (row == 0) alarmHeight = 0;
-          else { feeAlarm = 0; feeArmed = true; }
+          else if (row == 1) { feeAlarm = 0; feeArmed = true; }
+          else { pxTgtUsd = 0; px24Pct10 = 0; px24State = 0; pxStepUnit = PX_STEP_OFF; }
           savePrefs();
           buzz(30, 2);
           waitAllRelease();
-          Serial.printf("[alarm] %s alarm off\n", row == 0 ? "block" : "fee");
+          Serial.printf("[alarm] %s alarm off\n", row == 0 ? "block" : row == 1 ? "fee" : "price");
           continue;
         }
         waitAllRelease();
-        if (row == 0) { if (timeTravel(true) < 0) return; }
-        else          { if (!editFee()) return; }
+        if (row == 0)      { if (timeTravel(true) < 0) return; }
+        else if (row == 1) { if (!editFee()) return; }
+        else               { if (!priceAlertsScreen()) return; }
       }
     }
+  }
+
+  // ---- the price alerts (Dec 18): price_alarm.h decides, these set them ----
+  // The last USD price heard, for the editors: fetched, and said to be the
+  // last one. 0: none yet.
+  float lastUsd() { return pxUsable(fxRate[0]) ? fxRate[0] : 0; }
+
+  // PRICE ALERTS: TARGET, 24H and STEP, the same keys as ALARMS. False when it
+  // timed out to the face; true back to ALARMS.
+  bool priceAlertsScreen() {
+    waitAllRelease();
+    int row = 0;
+    while (true) {
+      themeDark = darkNow();
+      display.setFullWindow();
+      display.fillScreen(bg());
+      display.setTextColor(fg());
+      display.setFont(NULL);
+      centerText("PRICE ALERTS - USD", 12, NULL);
+      char v[20], sub[32], g[16], h[16];
+      float now = lastUsd();
+      // TARGET
+      if (pxTgtUsd > 0) {
+        fmtGrouped(pxTgtUsd, v, 20);
+        if (now > 0) { fmtGrouped(lroundf(now), g, 16); snprintf(sub, 32, "RINGS ONCE - LAST %s", g); }
+        else snprintf(sub, 32, "RINGS ONCE");
+      } else { snprintf(v, 20, "OFF"); snprintf(sub, 32, "A PRICE, RINGS ONCE"); }
+      drawAlarmRow(0, row == 0, "TARGET",
+                   pxTgtUsd > 0 ? (pxTgtDir == PX_BELOW ? "BELOW" : "ABOVE") : "", v, sub);
+      // 24H
+      if (px24Pct10 > 0) {
+        snprintf(v, 20, "+/-%u.%u%%", px24Pct10 / 10, px24Pct10 % 10);
+        unsigned half = px24Pct10 * 5u;             // X/2 in hundredths of a %
+        if (px24State & PX24_UP)
+          snprintf(sub, 32, "RANG UP - REARMS < +%u.%02u%%", half / 100, half % 100);
+        else if (px24State & PX24_DOWN)
+          snprintf(sub, 32, "RANG DOWN - REARMS > -%u.%02u%%", half / 100, half % 100);
+        else if (dayAgoUsd > 0)                     // the last observation's
+          snprintf(sub, 32, "NOW %+.1f%%", btcChange24h);   // pair, as PRC
+        else snprintf(sub, 32, "NO FULL DAY OF PRICES YET");
+      } else { snprintf(v, 20, "OFF"); snprintf(sub, 32, "THE DAY'S CHANGE, BOTH WAYS"); }
+      drawAlarmRow(1, row == 1, "24H", "ROLLING DAY", v, sub);
+      // STEP
+      if (pxStepUnit != PX_STEP_OFF) {
+        bool pct = pxStepUnit == PX_STEP_PCT;
+        if (pct) snprintf(v, 20, "%u.%u%%", pxStepPct10 / 10, pxStepPct10 % 10);
+        else { fmtGrouped(priceStep, g, 16); snprintf(v, 20, "$%s", g); }
+        if (pxUsable(priceAnchor)) {
+          double a = priceAnchor;
+          double upP = pct ? a * (1000.0 + pxStepPct10) / 1000.0 : a + priceStep;
+          double dnP = pct ? a * (1000.0 - pxStepPct10) / 1000.0 : a - priceStep;
+          fmtGrouped(llround(upP), g, 16);
+          fmtGrouped(dnP > 0 ? llround(dnP) : 0, h, 16);
+          snprintf(sub, 32, "BUZZ AT %s / %s", g, h);
+        } else snprintf(sub, 32, "STARTS AT THE NEXT PRICE");
+      } else { snprintf(v, 20, "OFF"); snprintf(sub, 32, "A BUZZ EACH MOVE, $ OR %%"); }
+      drawAlarmRow(2, row == 2, "STEP", "SINCE LAST STEP", v, sub);
+      centerSmall("MENU EDIT - HOLD MENU OFF", 170);
+      centerSmall("UP/DOWN PICK - BACK DONE", 184);
+      display.display(true);
+
+      int p = waitForPress(60000);
+      if (p < 0) {
+        guiState = WATCHFACE_STATE;
+        RTC.read(currentTime);
+        showFaceFull();
+        return false;
+      }
+      if (p == BACK_BTN_PIN) { waitAllRelease(); return true; }
+      if (p == UP_BTN_PIN)   { row = (row + 2) % 3; waitAllRelease(); continue; }
+      if (p == DOWN_BTN_PIN) { row = (row + 1) % 3; waitAllRelease(); continue; }
+      if (p == MENU_BTN_PIN) {
+        if (heldFor(MENU_BTN_PIN, 800)) {           // hold: off
+          if (row == 0) pxTgtUsd = 0;
+          else if (row == 1) { px24Pct10 = 0; px24State = 0; }
+          else pxStepUnit = PX_STEP_OFF;
+          savePrefs();
+          buzz(30, 2);
+          waitAllRelease();
+          Serial.printf("[price] %s off\n", row == 0 ? "target" : row == 1 ? "24h" : "step");
+          continue;
+        }
+        waitAllRelease();
+        bool stay = row == 0 ? editTarget() : row == 1 ? edit24h() : editStep();
+        if (!stay) return false;
+      }
+    }
+  }
+
+  // A number for a price alert. UP/DOWN move it by the step (held, it runs
+  // and speeds up, as in Time Travel), MENU cycles the step, HOLD MENU takes
+  // it, BACK leaves it as it was. The percentages are whole tenths (25 is
+  // 2.5 %), shown from the integer: no float ever holds the setting.
+  // Returns 1 taken, 0 BACK, -1 a minute of nothing (home to the face).
+  enum { PK_TARGET = 0, PK_24H = 1, PK_STEP_USD = 2, PK_STEP_PCT = 3 };
+  int pickPrice(int kind, long &v) {
+    static const long  TGT_S[3] = { 100, 1000, 10000 };
+    static const long  USD_S[2] = { 100, 1000 };
+    static const long  PCT_S[2] = { 1, 10 };
+    const bool pct = (kind == PK_24H || kind == PK_STEP_PCT);
+    const long *steps = kind == PK_TARGET ? TGT_S : pct ? PCT_S : USD_S;
+    const int nSteps  = kind == PK_TARGET ? 3 : 2;
+    const long lo = kind == PK_TARGET ? (long)PX_TGT_MIN : pct ? PX_PCT10_MIN : PX_USD_MIN;
+    const long hi = kind == PK_TARGET ? (long)PX_TGT_MAX : pct ? PX_PCT10_MAX : PX_USD_MAX;
+    int step = (kind == PK_TARGET) ? 1 : 0;      // $1,000; $100; 0.1 %
+    auto clampV = [&](long x) { return x < lo ? lo : (x > hi ? hi : x); };
+    v = clampV(v);
+    auto draw = [&]() {
+      themeDark = darkNow();
+      display.setFullWindow();
+      display.fillScreen(bg());
+      display.setTextColor(fg());
+      display.setFont(NULL);
+      centerText(kind == PK_TARGET ? "PRICE TARGET" : kind == PK_24H ? "24H ALERT"
+                                                                    : "STEP ALERT", 12, NULL);
+      char big[16];
+      if (pct) snprintf(big, 16, "%ld.%ld", v / 10, v % 10);
+      else     snprintf(big, 16, "%ld", v);
+      drawGrouped(big, 70, fitFont(big));
+      display.setFont(NULL);
+      centerSmall(pct ? "PERCENT" : "USD", 80);
+      char l1[34], l2[34], l3[34], g[16];
+      l1[0] = l2[0] = l3[0] = 0;
+      float now = lastUsd();
+      if (kind == PK_TARGET) {
+        snprintf(l1, 34, "RINGS ONCE, AT OR PAST IT");
+        if (now > 0) {
+          fmtGrouped(lroundf(now), g, 16);
+          snprintf(l2, 34, "LAST PRICE %s", g);
+          snprintf(l3, 34, "%+.1f%% FROM THE LAST PRICE",
+                   ((double)v - now) / now * 100.0);
+        } else snprintf(l2, 34, "NO PRICE YET: FETCH FIRST");
+      } else if (kind == PK_24H) {
+        snprintf(l1, 34, "THE DAY'S CHANGE, UP OR DOWN");
+        snprintf(l2, 34, "RINGS AT +%ld.%ld%% AND -%ld.%ld%%", v / 10, v % 10, v / 10, v % 10);
+        if (dayAgoUsd > 0)                          // the pair PRC shows
+          snprintf(l3, 34, "24H NOW %+.1f%%", btcChange24h);
+        else snprintf(l3, 34, "NO FULL DAY OF PRICES YET");
+      } else {
+        snprintf(l1, 34, "A BUZZ EACH MOVE THIS BIG");
+        snprintf(l2, 34, "SINCE THE LAST STEP BUZZ");
+        snprintf(l3, 34, "FROM THE NEXT PRICE HEARD");
+      }
+      if (l1[0]) centerSmall(l1, 100);
+      if (l2[0]) centerSmall(l2, 114);
+      if (l3[0]) centerSmall(l3, 128);
+      display.drawFastHLine(14, 158, 172, fg());
+      char st[34];
+      if (pct) snprintf(st, 34, "STEP %ld.%ld%% - MENU CHANGES", steps[step] / 10, steps[step] % 10);
+      else { fmtGrouped(steps[step], g, 16); snprintf(st, 34, "STEP $%s - MENU CHANGES", g); }
+      centerSmall(st, 164);
+      centerSmall("UP/DOWN CHANGE", 178);
+      centerSmall(kind == PK_TARGET ? "HOLD MENU NEXT - BACK CANCEL"
+                                    : "HOLD MENU SET - BACK CANCEL", 190);
+      display.display(true);
+    };
+    draw();
+    while (true) {
+      int p = waitForPress(60000);
+      if (p < 0) {
+        guiState = WATCHFACE_STATE;
+        RTC.read(currentTime);
+        showFaceFull();
+        return -1;
+      }
+      if (p == BACK_BTN_PIN) { waitAllRelease(); return 0; }
+      if (p == UP_BTN_PIN || p == DOWN_BTN_PIN) {
+        // as Time Travel: one step on the press, then x1, x5, x10 held
+        int dir = (p == UP_BTN_PIN) ? 1 : -1;
+        v = clampV(v + dir * steps[step]);
+        draw();
+        unsigned long held0 = millis();
+        while (digitalRead(p) == BTN_ACTIVE) {
+          unsigned long h = millis() - held0;
+          if (h < 450) { delay(10); continue; }
+          long mult = (h < 1450) ? 1 : (h < 2950 ? 5 : 10);
+          long next = clampV(v + dir * steps[step] * mult);
+          if (next == v) { delay(20); continue; }   // at an end
+          v = next;
+          draw();
+        }
+        continue;
+      }
+      if (p == MENU_BTN_PIN) {
+        if (heldFor(MENU_BTN_PIN, 800)) {
+          if (kind == PK_TARGET && lastUsd() <= 0) {   // no price to set it
+            buzz(30, 6); waitAllRelease(); draw(); continue;   // against
+          }
+          waitAllRelease();
+          return 1;
+        }
+        waitAllRelease();
+        step = (step + 1) % nSteps;                 // a tap: the next step
+        draw();
+      }
+    }
+  }
+
+  // Two choices side by side: UP/DOWN flip, HOLD MENU takes it, BACK leaves
+  // it. big, if any, is a number above them; under them, the two lines that
+  // go with the one chosen. Returns 1 taken, 0 BACK, -1 timed out to the face.
+  int pickTwo(const char *title, const char *big, const char *const opt[2],
+              const char *const n1[2], const char *const n2[2], bool last, int &sel) {
+    auto draw = [&]() {
+      themeDark = darkNow();
+      display.setFullWindow();
+      display.fillScreen(bg());
+      display.setTextColor(fg());
+      display.setFont(NULL);
+      centerText(title, 12, NULL);
+      if (big) { drawGrouped(big, 62, fitFont(big)); display.setFont(NULL); }
+      for (int i = 0; i < 2; i++) {
+        int x0 = i ? 104 : 10;
+        if (sel == i) display.fillRect(x0, 78, 86, 34, fg());
+        else          display.drawRect(x0, 78, 86, 34, fg());
+        display.setTextColor(sel == i ? bg() : fg());
+        display.setTextSize(2);
+        display.setCursor(x0 + (86 - (int)strlen(opt[i]) * 12) / 2, 87);
+        display.print(opt[i]);
+        display.setTextSize(1);
+        display.setTextColor(fg());
+      }
+      centerSmall(n1[sel], 124);
+      centerSmall(n2[sel], 138);
+      display.drawFastHLine(14, 172, 172, fg());
+      centerSmall("UP/DOWN CHOOSE", 178);
+      centerSmall(last ? "HOLD MENU SET - BACK CANCEL" : "HOLD MENU NEXT - BACK CANCEL", 190);
+      display.display(true);
+    };
+    draw();
+    while (true) {
+      int p = waitForPress(60000);
+      if (p < 0) {
+        guiState = WATCHFACE_STATE;
+        RTC.read(currentTime);
+        showFaceFull();
+        return -1;
+      }
+      if (p == BACK_BTN_PIN) { waitAllRelease(); return 0; }
+      if (p == UP_BTN_PIN || p == DOWN_BTN_PIN) { sel ^= 1; waitAllRelease(); draw(); continue; }
+      if (p == MENU_BTN_PIN) {
+        if (heldFor(MENU_BTN_PIN, 800)) { waitAllRelease(); return 1; }
+        waitAllRelease();                           // a tap does nothing
+      }
+    }
+  }
+
+  // TARGET: the price, then which way. False: timed out to the face.
+  bool editTarget() {
+    float now = lastUsd();
+    long v = pxTgtUsd > 0 ? (long)pxTgtUsd
+           : now > 0 ? lroundf(now / 1000.0f) * 1000L : 100000L;
+    int r = pickPrice(PK_TARGET, v);
+    if (r <= 0) return r == 0;
+    now = lastUsd();
+    // which way: offered from the target against the last price
+    int sel = (v >= now) ? 0 : 1;
+    static const char *const OPT[2] = { "ABOVE", "BELOW" };
+    const char *n1[2], *n2[2];
+    n1[0] = now >= v ? "ALREADY ABOVE IT NOW:" : "RINGS AT OR ABOVE IT,";
+    n2[0] = now >= v ? "RINGS AT THE NEXT PRICE" : "ONCE, THEN IT IS OFF";
+    n1[1] = now <= v ? "ALREADY BELOW IT NOW:" : "RINGS AT OR BELOW IT,";
+    n2[1] = now <= v ? "RINGS AT THE NEXT PRICE" : "ONCE, THEN IT IS OFF";
+    char big[16]; snprintf(big, 16, "%ld", v);
+    r = pickTwo("RING WHEN THE PRICE IS", big, OPT, n1, n2, true, sel);
+    if (r <= 0) return r == 0;
+    pxTgtUsd = (uint32_t)v;
+    pxTgtDir = sel ? PX_BELOW : PX_ABOVE;
+    savePrefs();                                   // survives power loss
+    buzz(50, 4);
+    Serial.printf("[price] target %s %ld\n", sel ? "below" : "above", v);
+    return true;
+  }
+
+  // 24H: the percentage, both ways. Setting it starts the latches afresh.
+  bool edit24h() {
+    long v = px24Pct10 > 0 ? (long)px24Pct10 : 50;          // 5.0 %
+    int r = pickPrice(PK_24H, v);
+    if (r <= 0) return r == 0;
+    px24Pct10 = (uint16_t)v;
+    px24State = 0;                                 // the next reading seeds
+    savePrefs();
+    buzz(50, 4);
+    Serial.printf("[price] 24h at %ld.%ld%%\n", v / 10, v % 10);
+    return true;
+  }
+
+  // STEP: dollars or percent, then how much. Each unit keeps its own value,
+  // and the anchor starts again from the next price heard.
+  bool editStep() {
+    int sel = pxStepUnit == PX_STEP_PCT ? 1 : 0;
+    static const char *const OPT[2] = { "USD", "%" };
+    static const char *const N1[2]  = { "EACH $ MOVE, UP OR DOWN",     // Voice,
+                                        "EACH % MOVE, UP OR DOWN" };   // Dec 18
+    static const char *const N2[2]  = { "SINCE THE LAST STEP BUZZ", "SINCE THE LAST STEP BUZZ" };
+    int r = pickTwo("STEP ALERT, IN", NULL, OPT, N1, N2, false, sel);
+    if (r <= 0) return r == 0;
+    long v = sel ? (long)pxStepPct10 : (long)priceStep;
+    r = pickPrice(sel ? PK_STEP_PCT : PK_STEP_USD, v);
+    if (r <= 0) return r == 0;
+    if (sel) pxStepPct10 = (uint16_t)v; else priceStep = (uint16_t)v;
+    pxStepUnit = sel ? PX_STEP_PCT : PX_STEP_USD;
+    priceAnchor = 0;                               // re-arm from the next price
+    savePrefs();
+    buzz(50, 4);
+    Serial.printf("[price] step %s %ld\n", sel ? "pct10" : "usd", v);
+    return true;
   }
 
   // The fee threshold. UP/DOWN change it (hold to run), HOLD MENU sets it,
@@ -11681,26 +12360,33 @@ public:
   }
 
   // ---- events: what fired, queued until someone has seen it ----
-  void fireEvent(uint8_t bit) {
+  // quiet: the caller plays the buzz itself (the price alerts: two cards
+  // from one price are one buzz)
+  void fireEvent(ev_t bit, bool quiet = false) {
     evQueue |= bit;
     evWake = wakeMin;
     // the same kind firing again (1/6 then 3/6) carries new numbers: if its
     // screen is already up, it must be redrawn, not left saying the old ones
     if (evShown == bit) evShown = 0;
     Serial.printf("[alarm] fired %u (queue %u)\n", bit, evQueue);
-    // each its own pattern, so the wrist knows which before the eyes do.
-    // Through buzz(): an odd vibMotor length leaves the motor running.
-    if (bit == EV_PAY || bit == EV_CURIO || bit == EV_RETG || bit == EV_HALV || bit == EV_AGE) {
-      // silent here (a curiosity buzzes in its own animation): whoever saw it land has already played the payment
-      // pattern, the same one the wallet face has always used
-    } else if (bit == EV_BLOCK) {
+    if (!quiet) playEventBuzz(evBuzz(bit));
+  }
+
+  // each its own pattern, so the wrist knows which before the eyes do.
+  // Through buzz(): an odd vibMotor length leaves the motor running.
+  void playEventBuzz(int kind) {
+    if (kind == EVB_LONG) {
       buzz(75, 14);                                         // one long
-    } else if (bit == EV_FEE) {
+    } else if (kind == EVB_TWO_SHORT) {
       buzz(75, 4); delay(160); buzz(75, 4);                 // two short
-    } else {
+    } else if (kind == EVB_CONF_TICKS) {
       int ticks = evConfN >= 6 ? 6 : (evConfN >= 3 ? 3 : 1);
       for (int i = 0; i < ticks; i++) { buzz(40, 2); delay(140); }
+    } else if (kind == EVB_PRICE) {
+      buzz(75, 14); delay(160); buzz(75, 4); delay(160); buzz(75, 14);   // long-short-long
     }
+    // EVB_SILENT (a payment, a celebration, an age): whoever saw it land has
+    // already played its own, the payment's pattern or the animation's
   }
 
   // Arithmetic only: called after every fetch and on the dock's own polls.
@@ -11744,12 +12430,13 @@ public:
   // The alarm screens. One layout for all three: an inverted tag (the only
   // filled tag on the watch), what happened, one big number, context, and
   // the one thing to do about it.
-  void drawEventScreen(uint8_t ev) {
-    if (ev == EV_AGE)  { drawAgeCard(); return; }
+  void drawEventScreen(ev_t ev) {
+    int card = evCard(ev);         // each kind its own card (event_queue.h)
+    if (card == CARD_AGE)  { drawAgeCard(); return; }
     // the celebrations: the animation's last frame, prompt and all
-    if (ev == EV_RETG) { drawRetarget(heldRetarget(), 4); drawReplayPrompt(); return; }
-    if (ev == EV_HALV) { drawHalving(heldHalving(), 4); drawReplayPrompt(); return; }
-    if (ev == EV_CURIO) {
+    if (card == CARD_RETG) { drawRetarget(heldRetarget(), 4); drawReplayPrompt(); return; }
+    if (card == CARD_HALV) { drawHalving(heldHalving(), 4); drawReplayPrompt(); return; }
+    if (card == CARD_CURIO) {
       const char *why = curiosity(evCurioH);
       drawCurioFrame(evCurioH, why ? why : "CURIOUS BLOCK");
       drawReplayPrompt();
@@ -11768,7 +12455,7 @@ public:
       tmElements_t dt; breakTime(lt, dt);
       char clk[6]; snprintf(clk, 6, "%02d:%02d", dt.Hour, dt.Minute);
       display.setCursor(10, 3); display.print(clk); }
-    const char *tag = (ev == EV_CONF) ? "CONF" : (ev == EV_PAY) ? "PAY" : "ALARM";
+    const char *tag = (card == CARD_CONF) ? "CONF" : (card == CARD_PAY) ? "PAY" : "ALARM";
     int tw = (int)strlen(tag) * 6, tx = 188 - tw;
     display.fillRect(tx - 3, 1, tw + 5, 11, fg());
     display.setTextColor(bg());
@@ -11776,8 +12463,8 @@ public:
     display.setTextColor(fg());
 
     char head[24], big[20], l1[30], l2[30], l3[30];
-    l1[0] = l2[0] = l3[0] = 0;
-    if (ev == EV_BLOCK) {
+    head[0] = big[0] = l1[0] = l2[0] = l3[0] = 0;
+    if (card == CARD_BLOCK) {
       snprintf(head, 24, "BLOCK REACHED");
       snprintf(big, 20, "%ld", evBlockH);
       if (rwdHeight == evBlockH && tipBlockTime > 0) {   // its own block's
@@ -11788,7 +12475,7 @@ public:
         char g[16]; fmtGrouped(blockHeight, g, 16);
         snprintf(l1, 30, "TIP NOW %s", g);
       }
-    } else if (ev == EV_PAY) {
+    } else if (card == CARD_PAY) {
       // on-chain is not final yet, so it says where it is and what comes
       // next; lightning is final the moment it lands, so it says that
       snprintf(head, 24, evPayLn ? "LIGHTNING RECEIVED" : "PAYMENT INCOMING");
@@ -11797,13 +12484,32 @@ public:
       snprintf(l1, 30, "%s - %s", unit, evPayLn ? "SETTLED" : "IN MEMPOOL");
       if (!evPayLn && trackState != TRACK_NONE)
         snprintf(l2, 30, "TICKS AT 1, 3, 6 CONF");
-    } else if (ev == EV_FEE) {
+    } else if (card == CARD_FEE) {
       snprintf(head, 24, "FEES ARE LOW");
       fmtFee(big, 20, evFee);          // the face's own formatter
       snprintf(l1, 30, "SAT/VB - ALARM AT %u", evFeeAt);
       char a[8], b[8]; fmtFee(a, 8, medFee); fmtFee(b, 8, lowFee);
       snprintf(l2, 30, "30M %s - 1H %s", a, b);
-    } else {
+    } else if (card == CARD_PRICE) {
+      // what TARGET saw when it rang, kept then: the price is fetched, and
+      // the card says when, since it can wait on the glass a while
+      snprintf(head, 24, evPxDir == PX_BELOW ? "PRICE BELOW TARGET" : "PRICE ABOVE TARGET");
+      snprintf(big, 20, "%ld", (long)lroundf(evPxSeen));
+      char g[16]; fmtGrouped(evPxAt, g, 16);
+      snprintf(l1, 30, "USD - ALARM AT %s", g);
+      char t[6]; seenClock(evPxT, t);
+      snprintf(l2, 30, "SEEN %s - NOW OFF", t);
+    } else if (card == CARD_P24) {
+      // the day's change from the two fetched prices it rang on
+      snprintf(head, 24, ev24Dir < 0 ? "PRICE DOWN IN 24H" : "PRICE UP IN 24H");
+      snprintf(big, 20, "%ld", (long)lroundf(ev24Seen));
+      double pct = ev24From > 0 ? ((double)ev24Seen - ev24From) / ev24From * 100.0 : 0;
+      char g[16]; fmtGrouped(lroundf(ev24From), g, 16);
+      snprintf(l1, 30, "%+.1f%% IN 24H, FROM %s", pct, g);
+      snprintf(l2, 30, "ALERT AT +/-%u.%u%%", ev24At / 10, ev24At % 10);
+      char t[6]; seenClock(ev24T, t);
+      snprintf(l3, 30, "SEEN %s", t);
+    } else if (card == CARD_CONF) {
       snprintf(head, 24, evConfN >= 6 ? "PAYMENT SETTLED" : "PAYMENT CONFIRMED");
       snprintf(big, 20, "%d", evConfN);
       snprintf(l1, 30, "OF 6 CONFIRMATIONS");
@@ -11813,10 +12519,12 @@ public:
       else { fmtGrouped(evConfSats, g, 24); snprintf(l2, 30, "+%s SATS", g); }
       char hb[16]; fmtGrouped(evConfBlock, hb, 16);
       snprintf(l3, 30, "IN BLOCK %s", hb);
+    } else {
+      snprintf(head, 24, "ALARM");       // a kind with no card: never CONF's
     }
     centerSmall(head, 40);
-    if (ev == EV_PAY) drawAmount(evPaySats, 92);
-    else drawGrouped(big, 92, fitFont(big));
+    if (card == CARD_PAY) drawAmount(evPaySats, 92);
+    else if (big[0]) drawGrouped(big, 92, fitFont(big));
     display.setFont(NULL);
     if (l1[0]) centerSmall(l1, 112);
     if (l2[0]) centerSmall(l2, 128);
@@ -11825,15 +12533,19 @@ public:
     centerSmall("ANY BUTTON: OK", 189);
   }
 
-  uint8_t firstEvent() {
-    for (uint8_t b = 1; b; b <<= 1) if (evQueue & b) return b;
-    return 0;
+  ev_t firstEvent() { return evFirst(evQueue); }
+
+  // hh:mm, local, of a UTC time a card kept ("--:--" if it has none)
+  void seenClock(uint32_t utc, char *out) {
+    if (!utc) { snprintf(out, 6, "--:--"); return; }
+    tmElements_t d; breakTime(localFromUtc((time_t)utc), d);
+    snprintf(out, 6, "%02d:%02d", d.Hour, d.Minute);
   }
 
   // Put the oldest waiting event on the glass. On a minute wake, if it is
   // already there, nothing is redrawn: the watch just sleeps another minute.
   bool showEvent(bool timerWake) {
-    uint8_t ev = firstEvent();
+    ev_t ev = firstEvent();
     if (!ev) return false;
     qrDrawnIdx = -1;                              // it covers any QR
     if (timerWake && !inDocked && evShown == ev) {
@@ -11856,9 +12568,7 @@ public:
   }                                               // sends it to the panel
 
   // the event whose card is on the glass now, if it is still waiting
-  uint8_t visibleEvent() {
-    return (evShown && (evQueue & evShown)) ? evShown : 0;
-  }
+  ev_t visibleEvent() { return evVisible(evQueue, evShown); }
 
   // A press acknowledges the card on the glass, and only that one. It used to
   // take firstEvent(), the lowest waiting bit. An animation that put a higher
@@ -11868,8 +12578,8 @@ public:
   // poll. Nothing on the glass (a rest ended, a card not drawn yet): nothing
   // is cleared, and the draw that follows puts the card up.
   void dismissEvent() {
-    uint8_t ev = visibleEvent();
-    if (ev) evQueue &= (uint8_t)~ev;
+    ev_t ev = visibleEvent();
+    if (ev) evQueue = evClear(evQueue, ev);
     evShown = 0;
     Serial.printf("[alarm] dismissed %u, queue %u\n", ev, evQueue);
   }
@@ -11882,9 +12592,7 @@ public:
   // they are, the cold rule kept (a cold curiosity or milestone is its card
   // and its buzz). It ends on the same card. Any other button, and any button
   // on an alarm, PAY or age card, is OK (OP and Lead, Nov 27).
-  bool canReplay(uint8_t ev) {
-    return ev == EV_RETG || ev == EV_HALV || ev == EV_CURIO;
-  }
+  bool canReplay(ev_t ev) { return evCanReplay(ev); }
 
   // a tab over the foot of the frame (or the ring), the size of its words
   void drawReplayPrompt() {
@@ -11898,7 +12606,7 @@ public:
   }
 
   // the animation again, as drawCurioFrame() tells the EV_CURIO kinds apart
-  void replayEvent(uint8_t ev) {
+  void replayEvent(ev_t ev) {
     Serial.printf("[replay] %u (queue %u)\n", ev, evQueue);
     themeDark = darkNow();        // a press, before any face draw
     if (ev == EV_RETG) retargetScreen();
@@ -11921,7 +12629,7 @@ public:
   // the same card is up again and nothing needs drawing. Otherwise the card
   // on the glass (if any) is acknowledged and the caller draws what is next.
   bool eventPress(int pin) {
-    uint8_t ev = visibleEvent();
+    ev_t ev = visibleEvent();
     waitAllRelease();
     if (ev && pin == UP_BTN_PIN && canReplay(ev)) {
       replayEvent(ev);
@@ -12408,6 +13116,9 @@ public:
         display.setFont(&FreeMonoBold9pt7b);
         y += 10;
       } else display.printf("Batt %d%%", p);
+    } else if (cs == CS_UNKNOWN) {             // the last reading on battery,
+      if (p >= 0) display.printf("On battery %d%%", p);   // not a Batt line,
+      else        display.print("Batt  --%");    // so no ~ can creep in (Voice)
     } else if (p >= 0) display.printf(battEstimated ? "Batt ~%2d%%" : "Batt %3d%%", p);
     else        display.print("Batt  --%");   // charging, and the last
                                               // on-cell reading died with
@@ -12417,18 +13128,21 @@ public:
     // the voltage is diagnostic, not decoration: a stuck percentage means
     // either the cell is not charging or the ADC is misreading it, and only
     // the raw figure separates those two
-    // On the cable the figure is the charger's, not the cell's: say so.
     // On the cable the voltage is the charger's rail (about 3.92 V whatever
-    // the cell holds), so it says nothing. Show the charge chip's own status
-    // pin instead, raw: CHARGING (pin low) or IDLE (finished, or not charging
-    // at all: a weak port or cable). Reopen About to read it again.
+    // the cell holds), so it says nothing. Say what the charge chip says
+    // instead (charge_state.h): CHARGING, FULL (it finished a charge it was
+    // seen doing), CHECKING (it stopped before the cable settled), or FULL
+    // UNKNOWN (it has said nothing on this plug-in). "IDLE" meant all of
+    // finished, not started, a weak port and a dead line at once, so it is
+    // gone. Reopen About to read it again.
     char tc[6] = "";                   // the case temperature, on the same line
     if (caseTempC != 99) snprintf(tc, 6, " %dC", caseTempC);
     if (cs == 0) display.printf("Pwr  bat %.2fV%s", batteryVolts(), tc);   // <=18
     else {
-      pinMode(CHG_STAT_PIN, INPUT_PULLUP); delayMicroseconds(60);
-      display.print(digitalRead(CHG_STAT_PIN) == LOW ? "USB  CHARGING" : "USB  IDLE");
-      display.print(tc);
+      const char *u = chargeAboutLine(cs, chgSeenOn);
+      display.print(u);
+      // the temperature only where it still fits: FULL UNKNOWN fills the line
+      if (strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX) display.print(tc);
     }
 
     y += 18; display.setCursor(0, y);
@@ -12683,7 +13397,7 @@ public:
 
   void dispatchMenu() {
     if (!menuLevel) switch (menuIndex) {
-      case 0: alarmsScreen(); break;                    // block and fee
+      case 0: alarmsScreen(); break;                    // block, fee, price
       case 1: timeTravel(); break;                      // arithmetic, not data
       case 2: menuLevel = 1; menuIndex = 0;             // into My Watch
               myShowMenu(menuIndex, false); break;
@@ -12696,7 +13410,7 @@ public:
       case 1: currencyScreen(); break;                  // the fiat it speaks
       case 2: themeScreen(); break;                     // light/dark/auto
       case 3: hourWindowScreen(0); break;               // the wearer's night
-      case 4: optionsScreen(OPT_HAPTICS); break;        // block, price buzz
+      case 4: optionsScreen(OPT_HAPTICS); break;        // block tick
       case 5: optionsScreen(OPT_BATTERY); break;        // fetch cadence
       case 6: optionsScreen(OPT_PRIVACY); break;        // wallet balance
       case 7: birthdaysScreen(); break;                 // people, in blocks
@@ -12730,10 +13444,23 @@ public:
     // Hold any button while plugging in to force the dock anyway.
     pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
     pinMode(UP_BTN_PIN, INPUT);   pinMode(DOWN_BTN_PIN, INPUT);
-    bool force = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
-                  digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
-                  digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
-                  digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
+    // DOWN on the charging card ([OPEN DOCK]) asks the same way. A held
+    // button is "held while plugging in" only at the first dock check after
+    // the cable was first seen (plugInNow, consumed here, taken or not).
+    // Either order counts: the cable first and a button held through the
+    // draw it wakes, or a button pressed and held as the cable goes in while
+    // the watch is awake, whose draw is the first to see the cable. A press
+    // on a card already up never counts (Bitcoin's reviews of #49: any held
+    // button opened the dock at 1734fcb, and a later press in the same run
+    // did at 08f3300, after the plug-in's own check had declined).
+    chargeState();                   // first: a plug-in seen only now counts
+    bool held = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
+                 digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
+                 digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
+                 digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
+    bool force = dockAsked || (held && plugInNow);
+    dockAsked = false;
+    plugInNow = false;               // the plug-in's one chance, taken or not
     // Ask the charge IC, not the ADC.
     //
     // This gate used to read batteryPct() < 0.95, which never once fired: with
@@ -12741,10 +13468,13 @@ public:
     // about 100% from the instant the cable goes in, whatever the cell holds.
     // The rule was written for exactly this situation and was dead in it.
     //
-    // chargeState() == 2 means the charge IC has terminated AND the cell reads
-    // above 4.05 V after the cable has been in long enough to be believed.
-    // That is the only trustworthy "it is full" this watch has.
-    if (!force && chargeState() != 2) {
+    // CS_FULL means the charge IC was seen charging on this plug-in and has
+    // stopped, with the cable in long enough to believe it. That is the only
+    // trustworthy "it is full" this watch has (charge_state.h). A unit whose
+    // pin never goes LOW never gets there, so its dock opens only by hand:
+    // a button held while plugging in. Neither the rail voltage nor time on
+    // the cable opens it.
+    if (!force && chargeState() != CS_FULL) {
       Serial.printf("[dock] charge first: state %d %.2fV — sleeping so it fills\n",
                     chargeState(), batteryVolts());
       inDocked = false;
@@ -12768,7 +13498,7 @@ public:
     // Same rail problem as the gate above: batteryPct() cannot see the cell
     // while the cable is in. Terminated means full, anything else means keep
     // the radio quiet so the charge finishes sooner.
-    bool chargeSaver = (chargeState() != 2);
+    bool chargeSaver = (chargeState() != CS_FULL);
     WiFi.setSleep(chargeSaver);
     unsigned long lastChargeCheck = 0;
     { pinMode(CHG_STAT_PIN, INPUT_PULLUP);
@@ -12788,18 +13518,20 @@ public:
     bool extrasWant = false;
     uint64_t addrBaseline = 0; int baselineIdx = -1;
     int usbLow = 0;
+    bool faceNow = (drawnMode == DRAWN_CARD);   // the card is on the glass:
+                                                // the face goes up at once
     while (usbLow < 6) {          // exit only after ~6 consecutive low
       if (digitalRead(USB_DET_PIN) == 1) usbLow = 0;   // reads (~300ms):
       else usbLow++;              // chargers glitch; one bounced sample
                                   // must not strand the watch asleep
                                   // on the charger
-      bool redraw = false;
+      bool redraw = faceNow; faceNow = false;
 
       // recheck the cell once a minute: as soon as it is near full, drop
       // modem sleep and give back the realtime dock
       if (millis() - lastChargeCheck > 60000) {
         lastChargeCheck = millis();
-        bool want = (chargeState() != 2);
+        bool want = (chargeState() != CS_FULL);
         if (want != chargeSaver) {
           chargeSaver = want;
           WiFi.setSleep(chargeSaver);
@@ -12855,8 +13587,10 @@ public:
         if (http.begin(c, "https://api.coinbase.com/v2/"
                           "exchange-rates?currency=BTC")
             && http.GET() == 200) {
-          if (readRates(http)) {            // every currency refreshed
-            priceBuzzCheck();               // in one docked call
+          float usdNow;
+          if (readRates(http, &usdNow)) {   // every currency refreshed
+            priceObserved(usdNow);          // alerts and PRC's 24H, one
+                                            // observation
             applyCurrency();
             redraw = true;
           }
@@ -13061,6 +13795,8 @@ public:
     Serial.println("[dock] exit (usb removed)");
     WiFi.mode(WIFI_OFF); btStop();
     inDocked = false;
+    cableGone();                     // seen to go: the plug-in ends here, not
+                                     // at whatever sample comes next
   }
 #endif
 
@@ -13071,6 +13807,7 @@ public:
   // the last time a gesture was written out five times it only worked in one
   // of them. Returns true if the press was consumed by coming home.
   bool backPressed() {
+    if (chargeCardUp()) return false;  // the charging card: nothing to cycle
     if (travelActive && heldFor(BACK_BTN_PIN, 600)) {
       travelActive = false;
       buzz(40, 2);
@@ -13150,6 +13887,18 @@ public:
 
   // ---------------- buttons ----------------
   void handleButtonPress() override {
+    // Watchy calls this only on a deep-sleep EXT1 wake, and a deep-sleep wake
+    // keeps RTC memory: after any other reset esp_sleep_get_wakeup_cause()
+    // is UNDEFINED and the library takes its reset path, whose draw reads
+    // the rest from flash (IDF v4.4.7 sleep_modes.c:1271-1275, the core
+    // 2.0.17's). Should a press ever arrive on a run that began with a
+    // reset, RTC has lost the rest and the cell is unread: take the reset's
+    // own path, the draw and its check, not the press (Lead, 1449063).
+    if (esp_reset_reason() != ESP_RST_DEEPSLEEP) {
+      RTC.read(currentTime);
+      showWatchFace(false);
+      return;
+    }
     sanitizeState();
     if (shipMode) {
       // a knock in the box wakes the chip; only a 3 s hold wakes the watch
@@ -13166,6 +13915,17 @@ public:
       guiState = WATCHFACE_STATE;
       RTC.read(currentTime);
       showFaceFull();
+      return;
+    }
+    // A rest holds the buttons too, before anything a press could start: a
+    // menu over CHARGE TO RESUME, a haptic, the radio (rest_guard.h). On the
+    // charger the press ends the rest, flash first.
+    if (restStopsPress()) {
+      pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
+      pinMode(UP_BTN_PIN, BTN_ACTIVE ? INPUT : INPUT_PULLUP);
+      pinMode(DOWN_BTN_PIN, INPUT);
+      waitAllRelease();                // or the held button wakes it again
+      Serial.println("[batt] resting: the press waits for a charger");
       return;
     }
     wakeMin += catchUpWakeClock();     // a press can cut a long sleep short
@@ -13251,6 +14011,9 @@ public:
       if (wake & BACK_BTN_MASK) myShowMenu(menuIndex, false);
     }
 
+    // A draw above can have started a rest (it sleeps from the draw, but
+    // the press must not depend on that): stop before the fast loop.
+    if (restStopsPress()) return;
     // fast loop: keep responding while the user keeps pressing.
     // Watchface buttons are handled HERE too — previously they were
     // silently eaten for 5s after any press, which made scrolling the
@@ -13262,6 +14025,9 @@ public:
     waitAllRelease();   // the waking press may still be held
     bool dwellDone = false;
     while (!timeout) {
+      // every step: a rest that began in the last step's draw stops it all,
+      // before MENU, a long UP's fetch or the wallet dwell (Bitcoin, A)
+      if (restStopsPress()) return;
       if (millis() - lastTimeout > 5000) { timeout = true; }
       else if (!dwellDone && guiState == WATCHFACE_STATE && dispMode == M_WALT &&
                walletView == 0 && millis() - lastTimeout >= WAL_DWELL_MS &&

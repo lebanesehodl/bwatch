@@ -75,6 +75,23 @@ watchy="$libs/Watchy/src"
   -c "$here/case_temp_test.cpp" -o "$tmp/case_temp_test.o"
 "$cxx" -o "$tmp/case_temp_test" "$tmp/case_temp_test.o" "$tmp/bma4.o"
 "$tmp/case_temp_test"
+# The price alerts (price_alarm.h) and the event queue they put their cards
+# on (event_queue.h): plain C++, no Arduino, no driver.
+for t in price_alarm event_queue; do
+  "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+    "$here/${t}_test.cpp" -o "$tmp/${t}_test"
+  "$tmp/${t}_test"
+done
+# What the price alerts may believe: the Coinbase answers, through the
+# pinned ArduinoJson (price_input.h), hostile and cut-off ones included.
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
+  "$here/price_input_test.cpp" -o "$tmp/price_input_test"
+"$tmp/price_input_test"
+# The sketch's own price path (readRates, fetchCandles, priceObserved, taken
+# out of the .ino unchanged) in the periodic fetch's and the dock's real
+# order: one observation publishes PRC's 24H pair and judges the alerts.
+CXX="$cxx" python3 "$here/price_path_test.py" "$sketch/BitcoinChronograph.ino" \
+  "$libs/ArduinoJson/src" "$sketch" "$tmp/price_path"
 
 # And JOE's steps (steps_today.h): a fake BMA423 read through the pinned
 # driver, then the day arithmetic. The driver goes in as C here, as it does
@@ -112,6 +129,37 @@ cc="${CC:-cc}"
   -o "$tmp/wx_live_probe" "$here/wx_live_probe.cpp"
 WX_PROBE="$tmp/wx_live_probe" WX_LIVE_REQUIRED="${WX_LIVE_REQUIRED:-${GITHUB_ACTIONS:+1}}" \
   "$here/wx_roots_check.sh"
+
+# and the out-of-charge check (rest_guard.h): the old check's cases, every
+# rest held until USB, flash, COLD, and where the sketch calls it
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+  "$here/rest_guard_test.cpp" -o "$tmp/rest_guard_test"
+"$tmp/rest_guard_test" "$sketch/BitcoinChronograph.ino"
+# and the same hold on the button path: the sketch's own handleButtonPress()
+# and menu code, extracted and run against stubs
+python3 "$here/rest_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/rest_path" "$cxx"
+# a rest that begins in the middle of the handler's fast loop (Bitcoin's
+# regression), and charger transitions there
+python3 "$here/fast_loop_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/fast_loop" "$cxx"
+# the check through the pinned library's own reset and wake paths: what each
+# run draws, buzzes, writes and starts, and that a rest ends it asleep
+python3 "$here/rest_boot_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$watchy" "$tmp/rest_boot" "$cxx"
+# and a press through the library's own EXT1 dispatch into the real handler:
+# after a reset, and forced onto a run that began with one
+python3 "$here/rest_ext1_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$watchy" "$tmp/rest_ext1" "$cxx"
+
+# and the charge state (charge_state.h): full only from the charge IC, never
+# from the charger rail's voltage or time on the cable; then the sketch's own
+# battery code, extracted and run against stubs, OP's Dec 18 sequence included
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+  "$here/charge_state_test.cpp" -o "$tmp/charge_state_test"
+"$tmp/charge_state_test"
+python3 "$here/charge_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/charge_path" "$cxx"
 
 # The commit this builds, stamped into the firmware for About (FW_ID in the
 # sketch) and into the images' names below: the same seven characters.
