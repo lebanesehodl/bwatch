@@ -6,17 +6,20 @@
 //    started one, over every state it can meet.
 // 2. Every rest holds until USB: through a rebound of the cell (the #42
 //    sequence of Dec 19), and through a reset of any reason, because the rest
-//    is kept in flash. A brownout reset on the cell starts one.
-// 3. USB ends any rest. Plugged in and then unplugged before another draw,
+//    is kept in flash. A rest carried over is held quietly: no paint, no
+//    read, no write. A brownout reset on the cell starts one.
+// 3. Flash: what each read result means, writes checked, a failed USB clear
+//    stays held, a failed entry still rests, and an interrupted write can
+//    land either way after a reset.
+// 4. USB ends any rest. Plugged in and then unplugged before another draw,
 //    the watch carries on at a fair reading and rests again at a low one.
-// 4. COLD, rule by rule (rest_guard.h, rule 4).
-// 5. The reset loops of Dec 18 and 19 as a model: the old check and the
-//    first containment (a861396) restart the radio; this one never does.
-// 6. The sketch calls it where it must, with the run's reset and the rest
-//    from flash, and keeps flash in step.
-// Built against a861396's rest_guard.h (REST_GUARD_API unset) it runs the same
-// cases through an adapter, to show which ones that head fails.
-// Exit status: the number of failed checks.
+// 5. COLD, rule by rule (rest_guard.h, rule 5).
+// 6. The reset loops of Dec 18 and 19 as a model.
+// 7. The sketch calls it where it must, and sleeps on every rest.
+// Built against an older rest_guard.h (a861396: no REST_GUARD_API; ac716f6:
+// API 2) it runs the same cases through an adapter, to show which ones that
+// head fails.
+// Exit status: the number of failed checks (at most 125).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,35 +38,81 @@ static int reads;
 static float volts;
 static float readV() { reads++; return volts; }
 
-#if defined(REST_GUARD_API) && REST_GUARD_API >= 2
-static const bool NEW_API = true;
-static int guard(uint8_t &rest, uint8_t &cnt, bool chg, uint8_t &run,
-                 uint8_t kept, bool cold) {
-  return restGuard(rest, cnt, chg, run, kept, cold, readV);
+// ---- flash, as NVS behaves for the sketch's loadRest()/storeRest() ----
+enum { W_OK, W_FAIL_OLD, W_FAIL_NEW };    // a write: done; failed, nothing
+                                          // landed; failed, but it landed
+struct Flash {
+  bool ns = true;          // the namespace exists
+  bool key = false;        // the key exists
+  uint8_t v = 0;
+  bool readErr = false;    // the read fails (not NOT_FOUND)
+  bool wrongType = false;  // the key holds another type
+  int mode = W_OK;
+  int writes = 0;          // write attempts
+};
+static Flash fl;
+static __attribute__((unused)) bool storeF(uint8_t v) {
+  fl.writes++;
+  if (fl.mode != W_FAIL_OLD) { fl.ns = true; fl.key = true; fl.v = v; fl.wrongType = false; }
+  return fl.mode == W_OK;
 }
-#else   // a861396: the reset reason only as "brownout", and nothing in flash
-static const bool NEW_API = false;
+static __attribute__((unused)) uint8_t flashByte() { return fl.key ? fl.v : 0; }
+
+#if defined(REST_GUARD_API) && REST_GUARD_API >= 3
+static const int API = 3;
+static uint8_t keptNow() {
+  if (!fl.ns) return keptFrom(false, false, false, 0);
+  if (!fl.key) return keptFrom(true, true, false, 0);
+  if (fl.readErr || fl.wrongType) return keptFrom(true, false, false, 0);
+  return keptFrom(true, false, true, fl.v);
+}
+static int guard(uint8_t &rest, uint8_t &cnt, bool chg, uint8_t &run, bool cold) {
+  uint8_t kept = run != RUN_WAKE ? keptNow() : (uint8_t)KEPT_NONE;
+  return restGuard(rest, cnt, chg, run, kept, cold, readV, storeF);
+}
+static bool holds(uint8_t &rest, bool chg) { return restHoldsButtons(rest, chg, storeF); }
+#elif defined(REST_GUARD_API)            // ac716f6: unchecked writes, repaints
+static const int API = 2;
+static int guard(uint8_t &rest, uint8_t &cnt, bool chg, uint8_t &run, bool cold) {
+  uint8_t kept = run != RUN_WAKE ? flashByte() : rest;
+  int g = restGuard(rest, cnt, chg, run, kept, cold, readV);
+  if (rest != kept) storeF(rest);         // its saveRest(), result ignored
+  return g;
+}
+static bool holds(uint8_t &rest, bool chg) {
+  uint8_t was = rest; bool h = restHoldsButtons(rest, chg);
+  if (rest != was) storeF(rest);
+  return h;
+}
+#else                                     // a861396: nothing in flash
+static const int API = 1;
 enum { RUN_WAKE = 0, RUN_BOOT = 1, RUN_BROWNOUT = 2 };
-static int guard(uint8_t &rest, uint8_t &cnt, bool chg, uint8_t &run,
-                 uint8_t kept, bool cold) {
-  (void)kept;
+static int guard(uint8_t &rest, uint8_t &cnt, bool chg, uint8_t &run, bool cold) {
   bool pend = run == RUN_BROWNOUT;
   run = RUN_WAKE;
   return restGuard(rest, cnt, chg, pend, cold, readV);
 }
+static bool holds(uint8_t &rest, bool chg) { return restHoldsButtons(rest, chg); }
 #endif
 
-// The flash copy, as the sketch keeps it: written whenever resting changes.
-static uint8_t flash;
-static int flashWrites;
-// The sketch's restKept: flash on the first check after a reset, RTC memory
-// otherwise (the two agree after every check).
-static int check1(uint8_t &rest, uint8_t &cnt, bool chg, uint8_t &run, bool cold) {
-  uint8_t kept = run != RUN_WAKE ? flash : rest;
-  int g = guard(rest, cnt, chg, run, kept, cold);
-  if (rest != kept) { flash = rest; flashWrites++; }
-  return g;
+#if defined(REST_GUARD_API) && REST_GUARD_API >= 3
+// "no rest" only for an opened namespace without the key, or a stored 0;
+// 1 and 2 as themselves; everything else a rest
+static bool keptFromOk() {
+  for (int o = 0; o <= 1; o++) for (int nf = 0; nf <= 1; nf++) for (int ok = 0; ok <= 1; ok++)
+    for (int v = 0; v < 256; v++) {
+      uint8_t k = keptFrom(o, nf, ok, (uint8_t)v);
+      bool none = o && (nf || (ok && v == 0));
+      uint8_t want = none ? KEPT_NONE
+                   : (o && !nf && ok && v == 1) ? KEPT_FLAT
+                   : (o && !nf && ok && v == 2) ? KEPT_BROWNOUT : KEPT_UNSURE;
+      if (k != want) return false;
+    }
+  return true;
 }
+#else
+static bool keptFromOk() { return false; }
+#endif
 
 // main f5dbed1, BitcoinChronograph.ino:8007-8019, with chargeState() as cs
 // and battVoltsTrue() as readV(). Returns 0 carry on, 1 stopped (painted),
@@ -79,6 +128,8 @@ static int oldGuard(bool &resting, uint8_t &coldLowVolt, int cs, bool cold) {
   return 0;
 }
 
+static void fresh() { fl = Flash(); }
+
 static void entry() {
   const float V[] = { 2.90f, 3.30f, 3.359f, 3.36f, 3.361f, 3.70f, 4.15f };
   int n = 0, bad = 0;
@@ -88,14 +139,14 @@ static void entry() {
     for (uint8_t c = 0; c <= (uint8_t)cold; c++)
       for (int ch = 0; ch <= 1; ch++)
         for (float v : V) {
-          volts = v;
+          volts = v; fresh();
           bool ro = false; uint8_t co = c;
           int o = oldGuard(ro, co, ch, cold);
           uint8_t rn = RESTING_NO, cn = c, run = RUN_WAKE;
           reads = 0;
-          int g = guard(rn, cn, ch != 0, run, RESTING_NO, cold != 0);
+          int g = guard(rn, cn, ch != 0, run, cold != 0);
           n++;
-          bool same = g == o && (rn != RESTING_NO) == ro && (!NEW_API || reads <= 1) &&
+          bool same = g == o && (rn != RESTING_NO) == ro && (API < 2 || reads <= 1) &&
                       (o != RG_GO || cn == co || ch);   // a charger clears it
           if (!same) {
             bad++;
@@ -105,9 +156,9 @@ static void entry() {
                      g, rn, cn, reads);
           }
         }
-  char what[96];
+  char what[100];
   snprintf(what, sizeof what,
-           "no rest up, minute wake: a rest starts when the old check started one (%d/%d)",
+           "control: no rest up, minute wake: a rest starts when the old check started one (%d/%d)",
            n - bad, n);
   check(bad == 0, what);
 }
@@ -127,226 +178,350 @@ static uint8_t runOf(int why) {
 }
 
 static void resets() {
-  char what[120];
+  char what[140];
   for (int r = 0; r < ESP_RST_N; r++) {
     if (r == ESP_RST_DEEPSLEEP) continue;
     uint8_t rest, cnt, run;
     // a low-battery boot: RTC reloaded, nothing in flash, the cell low
-    rest = RESTING_NO; cnt = 0; run = runOf(r); flash = RESTING_NO;
-    volts = 3.30f;
-    int g = check1(rest, cnt, false, run, false);
-    snprintf(what, sizeof what, "low-battery boot, %s: rests, screen repainted", RN[r]);
+    fresh(); rest = RESTING_NO; cnt = 0; run = runOf(r); volts = 3.30f;
+    int g = guard(rest, cnt, false, run, false);
+    snprintf(what, sizeof what, "low-battery boot, %s: a rest starts, painted once", RN[r]);
     check(g == RG_PAINT && rest != RESTING_NO, what);
-    snprintf(what, sizeof what, "low-battery boot, %s: the rest is in flash", RN[r]);
-    check(flash == rest, what);
-    // then deep-sleep wakes with the cell rebounding to 3.9 V
-    bool held = true;
+    snprintf(what, sizeof what, "low-battery boot, %s: flash says so, one write", RN[r]);
+    check(flashByte() == rest && fl.writes == 1, what);
+    // deep-sleep wakes, the cell rebounding to 3.8 V
+    bool held = true; int w0 = fl.writes;
     for (int w = 0; w < 5; w++) {
       volts = 3.40f + 0.1f * w; reads = 0;
-      held = held && check1(rest, cnt, false, run, false) == RG_HOLD && reads == 0;
+      held = held && guard(rest, cnt, false, run, false) == RG_HOLD && reads == 0;
     }
-    snprintf(what, sizeof what, "%s rest: a rebound to 3.8 V holds, nothing read or drawn", RN[r]);
-    check(held, what);
-    // a reset in the middle of the rest, any reason, at a fair reading
+    snprintf(what, sizeof what, "%s rest: a rebound to 3.8 V holds, nothing read, drawn or written", RN[r]);
+    check(held && fl.writes == w0, what);
+    // resets in the middle of the rest, any reason, at a fair reading
     for (int r2 = 0; r2 < ESP_RST_N; r2++) {
       if (r2 == ESP_RST_DEEPSLEEP) continue;
-      uint8_t rest2 = RESTING_NO, cnt2 = 0, run2 = runOf(r2);   // RTC reloaded
-      volts = 3.90f; reads = 0;
-      int g2 = check1(rest2, cnt2, false, run2, false);
-      snprintf(what, sizeof what, "%s rest, then a %s reset at 3.9 V: still resting, repainted",
+      int quiet = 0, w1 = fl.writes;
+      for (int b = 0; b < 3; b++) {               // three marked boots in a row
+        uint8_t rest2 = RESTING_NO, cnt2 = 0, run2 = runOf(r2);   // RTC reloaded
+        volts = 3.90f; reads = 0;
+        if (guard(rest2, cnt2, false, run2, false) == RG_HOLD && rest2 != RESTING_NO &&
+            reads == 0) quiet++;
+      }
+      snprintf(what, sizeof what, "%s rest, then %s resets at 3.9 V: held quietly, no write",
                RN[r], RN[r2]);
-      check(g2 == RG_PAINT && rest2 != RESTING_NO && reads == 0, what);
-      volts = 3.90f;
-      check1(rest2, cnt2, false, run2, false);
+      check(quiet == 3 && fl.writes == w1, what);
     }
     // a healthy boot, nothing kept: only a brownout rests
-    rest = RESTING_NO; cnt = 0; run = runOf(r); flash = RESTING_NO; volts = 3.80f;
-    g = check1(rest, cnt, false, run, false);
-    snprintf(what, sizeof what, "healthy boot, %s, nothing kept: %s", RN[r],
-             r == ESP_RST_BROWNOUT ? "rests (the reset is the proof)" : "carries on");
+    fresh(); rest = RESTING_NO; cnt = 0; run = runOf(r); volts = 3.80f;
+    g = guard(rest, cnt, false, run, false);
+    snprintf(what, sizeof what, "control: healthy boot, %s, nothing kept: %s", RN[r],
+             r == ESP_RST_BROWNOUT ? "rests (the reset is the proof)" : "carries on, no write");
     check(r == ESP_RST_BROWNOUT ? (g == RG_PAINT && rest == RESTING_BROWNOUT)
-                                : (g == RG_GO && rest == RESTING_NO && flash == RESTING_NO), what);
+                                : (g == RG_GO && rest == RESTING_NO && fl.writes == 0), what);
   }
-  // the rest it keeps says why; an odd byte in flash still counts as a rest
-  uint8_t rest = RESTING_NO, cnt = 0, run = RUN_BOOT;
-  flash = RESTING_BROWNOUT; volts = 3.9f;
-  check1(rest, cnt, false, run, false);
+  // a brownout over a kept flat rest stays quiet
+  fresh(); fl.key = true; fl.v = RESTING_FLAT;
+  uint8_t rest = RESTING_NO, cnt = 0, run = RUN_BROWNOUT; volts = 3.9f;
+  check(guard(rest, cnt, false, run, false) == RG_HOLD && fl.writes == 0,
+        "a brownout reset over a kept rest: held quietly, no write");
+  // the kept rest says why
+  fresh(); fl.key = true; fl.v = RESTING_BROWNOUT;
+  rest = RESTING_NO; run = RUN_BOOT;
+  guard(rest, cnt, false, run, false);
   check(rest == RESTING_BROWNOUT, "a kept brownout rest comes back as one");
-  rest = RESTING_NO; run = RUN_BOOT; flash = 0x7f;
-  check(check1(rest, cnt, false, run, false) == RG_PAINT && rest == RESTING_FLAT,
-        "an odd byte in flash rests (as flat) rather than starting the radio");
-  // a deep-sleep wake does not consult flash: RTC memory has it
-  rest = RESTING_NO; run = RUN_WAKE; flash = RESTING_FLAT; volts = 3.9f;
-  uint8_t r0 = RESTING_NO;
-  check(guard(rest, cnt, false, run, r0, false) == RG_GO,
-        "a deep-sleep wake goes by RTC memory, not flash");
+}
+
+static void flashStates() {
+  struct Case { const char *name; bool ns, key, readErr, wrongType; uint8_t v; bool rests; };
+  const Case C[] = {
+    { "fresh store (no namespace)",    false, false, false, false, 0,    true },
+    { "namespace, no key",             true,  false, false, false, 0,    false },
+    { "key holds 0 (cleared)",         true,  true,  false, false, 0,    false },
+    { "key holds 1 (flat)",            true,  true,  false, false, 1,    true },
+    { "key holds 2 (brownout)",        true,  true,  false, false, 2,    true },
+    { "key holds 0x7f",                true,  true,  false, false, 0x7f, true },
+    { "key holds 0xff",                true,  true,  false, false, 0xff, true },
+    { "read fails",                    true,  true,  true,  false, 0,    true },
+    { "key of another type",           true,  true,  false, true,  0,    true },
+  };
+  char what[140];
+  for (const Case &c : C) {
+    for (int usb = 0; usb <= 1; usb++) {
+      fresh(); fl.ns = c.ns; fl.key = c.key; fl.readErr = c.readErr;
+      fl.wrongType = c.wrongType; fl.v = c.v;
+      uint8_t rest = RESTING_NO, cnt = 0, run = RUN_BOOT; volts = 3.90f; reads = 0;
+      int g = guard(rest, cnt, usb != 0, run, false);
+      if (!usb) {
+        snprintf(what, sizeof what, "boot at 3.9 V off USB, %s: %s", c.name,
+                 c.rests ? "held quietly, nothing read or written" : "carries on");
+        check(c.rests ? (g == RG_HOLD && reads == 0 && fl.writes == 0)
+                      : (g == RG_GO && rest == RESTING_NO && fl.writes == 0), what);
+      } else {
+        snprintf(what, sizeof what, "boot on USB, %s: %s", c.name,
+                 c.rests ? "cleared in flash, then carries on" : "carries on, no write");
+        check(c.rests ? (g == RG_GO && rest == RESTING_NO && fl.writes == 1 &&
+                         fl.key && fl.v == RESTING_NO)
+                      : (g == RG_GO && fl.writes == 0), what);
+      }
+    }
+  }
+  // the mapping itself, exactly
+  check(keptFromOk(), "keptFrom: only an opened namespace without the key, or a 0, is no rest");
 }
 
 static void charger() {
   const uint8_t K[] = { RESTING_FLAT, RESTING_BROWNOUT };
-  char what[120];
+  char what[140];
   for (uint8_t k : K) {
     const char *kn = k == RESTING_FLAT ? "flat" : "brownout";
-    uint8_t rest = k, cnt = 1, run = RUN_WAKE; flash = k; volts = 4.10f; reads = 0;
-    int g = check1(rest, cnt, true, run, false);
-    snprintf(what, sizeof what, "%s rest, USB in: back to life, flash cleared", kn);
-    check(g == RG_GO && rest == RESTING_NO && flash == RESTING_NO && reads == 0, what);
+    // on a deep-sleep wake
+    fresh(); fl.key = true; fl.v = k;
+    uint8_t rest = k, cnt = 1, run = RUN_WAKE; volts = 4.10f; reads = 0;
+    int g = guard(rest, cnt, true, run, false);
+    snprintf(what, sizeof what, "%s rest, USB in: back to life, flash cleared, one write", kn);
+    check(g == RG_GO && rest == RESTING_NO && fl.v == RESTING_NO && fl.writes == 1 &&
+          reads == 0, what);
     check(cnt == 0, "USB clears the cold count");
     volts = 3.80f;
     snprintf(what, sizeof what, "%s rest, USB in, unplugged at 3.8 V: no stale hold", kn);
-    check(check1(rest, cnt, false, run, false) == RG_GO && rest == RESTING_NO, what);
+    check(guard(rest, cnt, false, run, false) == RG_GO && rest == RESTING_NO, what);
     volts = 3.30f;
     snprintf(what, sizeof what, "%s rest, USB in, unplugged, then a low reading: rests again", kn);
-    check(check1(rest, cnt, false, run, false) == RG_PAINT && rest == RESTING_FLAT &&
-          flash == RESTING_FLAT, what);
+    check(guard(rest, cnt, false, run, false) == RG_PAINT && rest == RESTING_FLAT &&
+          fl.v == RESTING_FLAT, what);
+    // the clear fails and nothing lands: still resting, the next run tries again
+    fresh(); fl.key = true; fl.v = k; fl.mode = W_FAIL_OLD;
+    rest = k; run = RUN_WAKE; volts = 4.10f;
+    g = guard(rest, cnt, true, run, false);
+    snprintf(what, sizeof what, "%s rest, USB in, the clear fails: still held this run", kn);
+    check(g == RG_HOLD && rest == k && fl.v == k && fl.writes == 1, what);
+    check(guard(rest, cnt, true, run, false) == RG_HOLD && fl.writes == 2,
+          "a failed clear: the next check tries once more, and still holds");
+    fl.mode = W_OK;
+    check(guard(rest, cnt, true, run, false) == RG_GO && rest == RESTING_NO && fl.v == 0,
+          "a failed clear: once a write succeeds, back to life");
+    // the clear fails but lands (REMOVE_FAILED): held now, released after a reset
+    fresh(); fl.key = true; fl.v = k; fl.mode = W_FAIL_NEW;
+    rest = k; run = RUN_WAKE; volts = 4.10f;
+    g = guard(rest, cnt, true, run, false);
+    snprintf(what, sizeof what, "%s rest, the clear reports failure but lands: held this run", kn);
+    check(g == RG_HOLD && rest == k, what);
+    fl.mode = W_OK;
+    rest = RESTING_NO; run = RUN_BOOT; volts = 3.80f;     // a reset, unplugged
+    snprintf(what, sizeof what, "%s rest, a landed clear, then a reset off USB at 3.8 V: carries on", kn);
+    check(guard(rest, cnt, false, run, false) == RG_GO, what);
+    // and the same interrupted clear landing the old way: held after the reset
+    fresh(); fl.key = true; fl.v = k; fl.mode = W_FAIL_OLD;
+    rest = k; run = RUN_WAKE; volts = 4.10f;
+    guard(rest, cnt, true, run, false);
+    fl.mode = W_OK;
+    rest = RESTING_NO; run = RUN_BOOT; volts = 3.80f; int w = fl.writes;
+    snprintf(what, sizeof what, "%s rest, a lost clear, then a reset off USB: held quietly", kn);
+    check(guard(rest, cnt, false, run, false) == RG_HOLD && fl.writes == w, what);
     // a boot with the rest in flash, on USB, then unplugged in the same run
-    rest = RESTING_NO; cnt = 0; run = RUN_BOOT; flash = k; volts = 4.10f;
-    snprintf(what, sizeof what, "kept %s rest, boot on USB: carries on, flash cleared", kn);
-    check(check1(rest, cnt, true, run, false) == RG_GO && rest == RESTING_NO &&
-          flash == RESTING_NO, what);
+    fresh(); fl.key = true; fl.v = k;
+    rest = RESTING_NO; cnt = 0; run = RUN_BOOT; volts = 4.10f;
+    snprintf(what, sizeof what, "kept %s rest, boot on USB: cleared, carries on", kn);
+    check(guard(rest, cnt, true, run, false) == RG_GO && rest == RESTING_NO &&
+          fl.v == RESTING_NO, what);
     volts = 3.80f;
     snprintf(what, sizeof what, "kept %s rest, boot on USB, unplugged in that run: no rest", kn);
-    check(check1(rest, cnt, false, run, false) == RG_GO && rest == RESTING_NO, what);
+    check(guard(rest, cnt, false, run, false) == RG_GO && rest == RESTING_NO, what);
   }
   // a brownout on the charger: the charger carries it
-  uint8_t rest = RESTING_NO, cnt = 0, run = RUN_BROWNOUT; flash = RESTING_NO; volts = 3.92f;
-  check(check1(rest, cnt, true, run, false) == RG_GO && rest == RESTING_NO,
-        "brownout on the charger: no rest");
+  fresh();
+  uint8_t rest = RESTING_NO, cnt = 0, run = RUN_BROWNOUT; volts = 3.92f;
+  check(guard(rest, cnt, true, run, false) == RG_GO && rest == RESTING_NO && fl.writes == 0,
+        "brownout on the charger: no rest, no write");
   volts = 3.80f;
-  check(check1(rest, cnt, false, run, false) == RG_GO && rest == RESTING_NO,
+  check(guard(rest, cnt, false, run, false) == RG_GO && rest == RESTING_NO,
         "the same run, unplugged at 3.8 V: the reason was used up, no rest");
-  // re-entry: one run calls the check more than once; the screen goes up once
-  rest = RESTING_NO; run = RUN_BOOT; flash = RESTING_NO; volts = 3.30f;
-  check1(rest, cnt, false, run, false);
-  check(check1(rest, cnt, false, run, false) == RG_HOLD, "a second check in the run holds");
   // writes: one when a rest starts, one when USB ends it, none while it holds
-  rest = RESTING_NO; cnt = 0; run = RUN_WAKE; flash = RESTING_NO; flashWrites = 0;
-  volts = 3.30f; check1(rest, cnt, false, run, false);
-  for (int w = 0; w < 60; w++) { volts = 3.5f; check1(rest, cnt, false, run, false); }
-  volts = 4.1f; check1(rest, cnt, true, run, false);
-  for (int w = 0; w < 60; w++) { volts = 4.1f; check1(rest, cnt, true, run, false); }
-  check(flashWrites == 2, "flash: two writes for a whole rest and charge");
+  fresh(); rest = RESTING_NO; cnt = 0; run = RUN_WAKE;
+  volts = 3.30f; guard(rest, cnt, false, run, false);
+  for (int w = 0; w < 60; w++) { volts = 3.5f; guard(rest, cnt, false, run, false); }
+  for (int b = 0; b < 5; b++) { uint8_t r2 = 0, c2 = 0, run2 = RUN_BOOT; guard(r2, c2, false, run2, false); }
+  volts = 4.1f; guard(rest, cnt, true, run, false);
+  for (int w = 0; w < 60; w++) { volts = 4.1f; guard(rest, cnt, true, run, false); }
+  check(fl.writes == 2, "flash: two writes for a rest, 60 held wakes, 5 marked boots and a charge");
+}
+
+static void entryWrites() {
+  // the entry write fails and nothing lands: the rest still holds this run
+  fresh(); fl.mode = W_FAIL_OLD;
+  uint8_t rest = RESTING_NO, cnt = 0, run = RUN_WAKE; volts = 3.30f;
+  check(guard(rest, cnt, false, run, false) == RG_PAINT && rest == RESTING_FLAT,
+        "a failed entry write: rests anyway (fail closed)");
+  volts = 3.9f;
+  check(guard(rest, cnt, false, run, false) == RG_HOLD && fl.writes == 1,
+        "a failed entry write: held wakes do not retry it");
+  // after a reset that rest is gone from RTC and never reached flash: the
+  // first check reads the cell again (a low one paints again, once)
+  fl.mode = W_OK;
+  uint8_t r2 = RESTING_NO, c2 = 0, run2 = RUN_BOOT; volts = 3.30f;
+  check(guard(r2, c2, false, run2, false) == RG_PAINT && fl.writes == 2,
+        "a lost entry write, then a low reset: paints again, one write");
+  r2 = RESTING_NO; c2 = 0; run2 = RUN_BOOT; volts = 3.9f;
+  check(guard(r2, c2, false, run2, false) == RG_HOLD,
+        "and the boot after that is quiet");
+  // the entry write reports failure but lands: the next reset is quiet
+  fresh(); fl.mode = W_FAIL_NEW;
+  rest = RESTING_NO; run = RUN_WAKE; volts = 3.30f;
+  guard(rest, cnt, false, run, false);
+  fl.mode = W_OK;
+  r2 = RESTING_NO; run2 = RUN_BOOT; volts = 3.9f;
+  check(guard(r2, c2, false, run2, false) == RG_HOLD && fl.writes == 1,
+        "a landed entry write, then a reset: held quietly");
+  // an interrupted first paint: flash was written, the reset came mid-paint;
+  // every boot after it is quiet, the glass keeps what the paint left
+  fresh(); rest = RESTING_NO; run = RUN_WAKE; volts = 3.30f;
+  guard(rest, cnt, false, run, false);           // PAINT: interrupted
+  int paints = 0;
+  for (int b = 0; b < 10; b++) {
+    r2 = RESTING_NO; c2 = 0; run2 = RUN_BROWNOUT; volts = 3.30f + 0.05f * b;
+    if (guard(r2, c2, false, run2, false) != RG_HOLD) paints++;
+  }
+  check(paints == 0 && fl.writes == 1,
+        "an interrupted first paint: 10 resets after it, no repaint and no write");
 }
 
 static void cold() {
   uint8_t rest, cnt, run;
-  // 4a: on a deep-sleep wake, two low readings in a row
-  rest = RESTING_NO; cnt = 0; run = RUN_WAKE; flash = RESTING_NO; volts = 3.30f;
-  check(check1(rest, cnt, false, run, true) == RG_GO && cnt == 1,
-        "COLD, minute wake: the first low reading only counts");
-  check(check1(rest, cnt, false, run, true) == RG_PAINT && rest == RESTING_FLAT,
-        "COLD, minute wake: the second in a row rests");
+  // a running watch: two low readings in a row on a minute wake
+  fresh(); rest = RESTING_NO; cnt = 0; run = RUN_WAKE; volts = 3.30f;
+  check(guard(rest, cnt, false, run, true) == RG_GO && cnt == 1,
+        "COLD, running watch: the first low reading only counts");
+  check(guard(rest, cnt, false, run, true) == RG_PAINT && rest == RESTING_FLAT,
+        "COLD, running watch: the second in a row rests");
   check(cnt == 0, "COLD: a rest starting clears the count");
-  // 4b: a reading at or above empty in between starts the count again
-  rest = RESTING_NO; cnt = 0; volts = 3.30f;
-  check1(rest, cnt, false, run, true);
+  // a reading at or above empty in between starts the count again
+  fresh(); rest = RESTING_NO; cnt = 0; volts = 3.30f;
+  guard(rest, cnt, false, run, true);
   volts = 3.36f;
-  check(check1(rest, cnt, false, run, true) == RG_GO && cnt == 0,
+  check(guard(rest, cnt, false, run, true) == RG_GO && cnt == 0,
         "COLD: a reading at empty clears the count");
   volts = 3.30f;
-  check(check1(rest, cnt, false, run, true) == RG_GO && cnt == 1,
+  check(guard(rest, cnt, false, run, true) == RG_GO && cnt == 1,
         "COLD: so the next low reading only counts again");
-  // 4c: a count left from before a charge does not carry past the charger
-  check1(rest, cnt, true, run, true);
+  // a count left from before a charge does not carry past the charger
+  guard(rest, cnt, true, run, true);
   check(cnt == 0, "COLD: the charger clears the count");
-  check(check1(rest, cnt, false, run, true) == RG_GO,
+  check(guard(rest, cnt, false, run, true) == RG_GO,
         "COLD: the first low reading after the charger only counts");
-  // 4d: the first check after a reset believes a low reading at once
+  // a true low-voltage boot rests on its first low reading
   for (int r = 0; r < ESP_RST_N; r++) {
     if (r == ESP_RST_DEEPSLEEP) continue;
-    rest = RESTING_NO; cnt = 0; run = runOf(r); flash = RESTING_NO; volts = 3.30f;
+    fresh(); rest = RESTING_NO; cnt = 0; run = runOf(r); volts = 3.30f;
     char what[96];
-    snprintf(what, sizeof what, "COLD, low-battery boot (%s): rests at once", RN[r]);
-    check(check1(rest, cnt, false, run, true) == RG_PAINT, what);
+    snprintf(what, sizeof what, "COLD, true low-voltage boot (%s): rests at once", RN[r]);
+    check(guard(rest, cnt, false, run, true) == RG_PAINT, what);
   }
-  // 4e: once resting, cold changes nothing
-  rest = RESTING_FLAT; cnt = 0; run = RUN_WAKE; flash = RESTING_FLAT; volts = 3.90f;
-  check(check1(rest, cnt, false, run, true) == RG_HOLD, "COLD, resting, 3.9 V: holds");
-  // 4f: a brownout while COLD rests at once, the count untouched
-  rest = RESTING_NO; cnt = 0; run = RUN_BROWNOUT; flash = RESTING_NO; volts = 3.50f;
-  check(check1(rest, cnt, false, run, true) == RG_PAINT && cnt == 0,
+  // once resting, cold or warm changes nothing
+  fresh(); fl.key = true; fl.v = RESTING_FLAT;
+  rest = RESTING_FLAT; cnt = 0; run = RUN_WAKE; volts = 3.90f;
+  check(guard(rest, cnt, false, run, true) == RG_HOLD && guard(rest, cnt, false, run, false) == RG_HOLD,
+        "resting, 3.9 V, COLD then warm: holds");
+  // a brownout while COLD rests at once
+  fresh(); rest = RESTING_NO; cnt = 0; run = RUN_BROWNOUT; volts = 3.50f;
+  check(guard(rest, cnt, false, run, true) == RG_PAINT && cnt == 0,
         "COLD, brownout: rests at once");
-  // 4g: COLD with a healthy cell is ordinary
-  rest = RESTING_NO; cnt = 0; run = RUN_WAKE; volts = 3.80f;
-  check(check1(rest, cnt, false, run, true) == RG_GO && rest == RESTING_NO,
-        "COLD, 3.8 V: carries on");
+  // COLD with a healthy cell is ordinary
+  fresh(); rest = RESTING_NO; cnt = 0; run = RUN_WAKE; volts = 3.80f;
+  check(guard(rest, cnt, false, run, true) == RG_GO && rest == RESTING_NO,
+        "control: COLD, 3.8 V: carries on");
 }
 
 static void buttons() {
   uint8_t r;
-  r = RESTING_FLAT;
-  check(restHoldsButtons(r, false) && r == RESTING_FLAT,
+  fresh(); fl.key = true; fl.v = RESTING_FLAT; r = RESTING_FLAT;
+  check(holds(r, false) && r == RESTING_FLAT && fl.writes == 0,
         "buttons: held in a flat rest (MENU > Sync NTP was the way to the radio)");
   r = RESTING_BROWNOUT;
-  check(restHoldsButtons(r, false) && r == RESTING_BROWNOUT, "buttons: held in a brownout rest");
+  check(holds(r, false) && r == RESTING_BROWNOUT, "buttons: held in a brownout rest");
   r = RESTING_FLAT;
-  check(!restHoldsButtons(r, true) && r == RESTING_NO,
-        "buttons: on the charger they go through, and the rest is over");
-  check(!restHoldsButtons(r, false), "buttons: then unplugged, still free (Bitcoin, 1aa6344)");
-  r = RESTING_NO;
-  check(!restHoldsButtons(r, false) && !restHoldsButtons(r, true), "buttons: no rest, no hold");
+  check(!holds(r, true) && r == RESTING_NO && fl.v == RESTING_NO,
+        "buttons: on the charger they go through, and the rest is over in flash");
+  check(!holds(r, false), "buttons: then unplugged, still free (Bitcoin, 1aa6344)");
+  fresh(); fl.key = true; fl.v = RESTING_FLAT; fl.mode = W_FAIL_OLD; r = RESTING_FLAT;
+  check(holds(r, true) && r == RESTING_FLAT,
+        "buttons: on the charger, a failed clear keeps them held");
+  fresh(); r = RESTING_NO;
+  check(!holds(r, false) && !holds(r, true) && fl.writes == 0,
+        "control: buttons, no rest: no hold, no write");
 }
 
 // A night as runs. The cell reads `lowV` on the first check after a reset
 // and `reboundV` on later wakes; starting the radio on a cell below `weakV`
 // resets the chip with reason `why`, which reloads RTC memory (resting and
-// the cold count back to 0) but not flash. Returns how many times the radio
-// started in `runs` runs. A run that rests just wakes again.
-static int radioStarts(int why, float lowV, float reboundV, float weakV, int runs) {
+// the cold count back to 0) but not flash. Counts radio starts and paints
+// in `runs` runs. A run that rests just wakes again.
+static int radioStarts(int why, float lowV, float reboundV, float weakV, int runs,
+                       int *paints = nullptr) {
   uint8_t rest = RESTING_NO, cnt = 0, run = RUN_WAKE;
-  flash = RESTING_NO;
-  int starts = 0;
-  bool fresh = false;
+  fresh();
+  int starts = 0, p = 0;
+  bool after = false;
   for (int i = 0; i < runs; i++) {
-    volts = fresh ? lowV : reboundV;
-    if (check1(rest, cnt, false, run, false) != RG_GO) { fresh = false; continue; }
+    volts = after ? lowV : reboundV;
+    int g = guard(rest, cnt, false, run, false);
+    if (g == RG_PAINT) p++;
+    if (g != RG_GO) { after = false; continue; }
     starts++;                              // no data: the fetch is due at once
     if (volts < weakV) {                   // the radio takes it down
-      rest = RESTING_NO; cnt = 0; run = runOf(why); fresh = true;
-    } else fresh = false;
+      rest = RESTING_NO; cnt = 0; run = runOf(why); after = true;
+    } else after = false;
   }
+  if (paints) *paints = p;
   return starts;
 }
 
 static void loops() {
-  // Dec 19: low after each reset, above empty a wake later, too weak for Wi-Fi
   int whys[] = { ESP_RST_POWERON, ESP_RST_BROWNOUT, ESP_RST_TASK_WDT, ESP_RST_PANIC };
+  char what[120];
+  // Dec 19: low after each reset, above empty a wake later, too weak for Wi-Fi
   for (int why : whys) {
-    int n = radioStarts(why, 3.30f, 3.40f, 3.60f, 100);
-    char what[120];
-    printf("  Dec 19 loop, resets as %s: %d radio starts in 100 runs\n", RN[why], n);
-    snprintf(what, sizeof what, "Dec 19 loop (%s resets): a flat rest never starts the radio",
-             RN[why]);
+    int p = 0;
+    int n = radioStarts(why, 3.30f, 3.40f, 3.60f, 100, &p);
+    printf("  Dec 19 loop, resets as %s: %d radio starts, %d paints in 100 runs\n", RN[why], n, p);
     // the first run is a minute wake at 3.40 V with nothing up: one start,
     // then the reset rests and holds
-    check(n <= 1, what);
+    snprintf(what, sizeof what, "Dec 19 loop (%s resets): no radio once resting, one paint", RN[why]);
+    check(n <= 1 && p == 1, what);
   }
-  // Dec 18: above empty even right after the reset (genesis, WIFI SEARCHING)
+  // Dec 18: a rest, then resets reading above empty (genesis, WIFI SEARCHING)
   for (int why : whys) {
-    // it starts resting the ordinary way: a low reading on a minute wake
-    uint8_t rest = RESTING_NO, cnt = 0, run = RUN_WAKE; flash = RESTING_NO;
-    volts = 3.30f; check1(rest, cnt, false, run, false);
-    // then a reset of `why`, and the cell reads 3.45 V on every check
-    rest = RESTING_NO; cnt = 0; run = runOf(why);
-    int starts = 0;
+    fresh();
+    uint8_t rest = RESTING_NO, cnt = 0, run = RUN_WAKE;
+    volts = 3.30f; guard(rest, cnt, false, run, false);
+    int starts = 0, paints = 0;
     for (int i = 0; i < 100; i++) {
+      rest = RESTING_NO; cnt = 0; run = runOf(why);           // a reset
       volts = 3.45f;
-      if (check1(rest, cnt, false, run, false) == RG_GO) {
-        starts++; rest = RESTING_NO; cnt = 0; run = runOf(why);   // radio, reset
-      }
+      int g = guard(rest, cnt, false, run, false);
+      if (g == RG_GO) starts++;
+      if (g == RG_PAINT) paints++;
     }
-    char what[120];
-    snprintf(what, sizeof what, "Dec 18 loop (%s resets after a rest): no radio", RN[why]);
-    check(starts == 0, what);
+    snprintf(what, sizeof what, "Dec 18 loop (%s resets after a rest): no radio, no repaint", RN[why]);
+    check(starts == 0 && paints == 0, what);
   }
-  // a cell that can carry the radio: an ordinary night, one start per fetch
   check(radioStarts(ESP_RST_POWERON, 3.90f, 3.90f, 3.60f, 10) == 10,
-        "model: a healthy cell fetches as before");
+        "control: a healthy cell fetches as before");
 }
 
 // the call site: drawFaceBody() consults the check before anything is drawn
-// or fetched, with the run's reset and the kept rest, stops on a rest, and
-// writes flash when resting changes; the button path holds every rest
+// or fetched, with the run's reset and flash's answer, and sleeps on every
+// rest; the button path holds every rest at entry and at every step
+static std::string bodyOf(const std::string &s, const char *sig) {
+  size_t p = s.find(sig);
+  if (p == std::string::npos) return "";
+  size_t q = s.find("\n  }\n", p);
+  return s.substr(p, q == std::string::npos ? std::string::npos : q - p);
+}
+static int count(const std::string &s, const char *x) {
+  int n = 0;
+  for (size_t p = s.find(x); p != std::string::npos; p = s.find(x, p + 1)) n++;
+  return n;
+}
 static void callSite(const char *ino) {
   std::ifstream f(ino);
   if (!f) { check(false, "source: sketch readable"); return; }
@@ -364,13 +539,13 @@ static void callSite(const char *ino) {
         fetch != std::string::npos && sync != std::string::npos &&
         call < anim && call < sync && call < fetch && call < prefs,
         "source: the check comes before the boot animation, the sync screen and the fetch");
-  size_t end = s.find(";", call);
-  std::string args = s.substr(call, end - call);
+  size_t end = s.find("});", call);
+  std::string args = s.substr(call, end == std::string::npos ? 0 : end - call);
   check(args.find("restRun, restKept") != std::string::npos &&
         args.find("chargeState() != 0") != std::string::npos &&
-        args.find("tempMode == TEMP_COLD") != std::string::npos,
-        "source: the check is given the run, the kept rest, the charger and COLD");
-  // the run comes from the reset reason, once per run, right there
+        args.find("tempMode == TEMP_COLD") != std::string::npos &&
+        args.find("return storeRest(v);") != std::string::npos,
+        "source: the check is given the run, flash's answer, the charger, COLD and the checked write");
   size_t asked = s.rfind("if (!restRunAsked) {", call);
   if (asked != std::string::npos && asked > body && asked < call) {
     std::string blk = s.substr(asked, call - asked), norm;
@@ -382,69 +557,69 @@ static void callSite(const char *ino) {
                   "esp_reset_reason_twhy=esp_reset_reason();"
                   "restRun=why==ESP_RST_DEEPSLEEP?RUN_WAKE"
                   ":why==ESP_RST_BROWNOUT?RUN_BROWNOUT:RUN_BOOT;"
-                  "restKept=restRun==RUN_WAKE?resting:loadRest();}intg=",
-          "source: the run and the kept rest are read once per run, and only there");
+                  "restKept=restRun==RUN_WAKE?(uint8_t)KEPT_NONE:loadRest();}intg=",
+          "source: the run and flash's answer are read once per run, only after a reset");
   } else check(false, "source: the once-per-run block is found before the check");
-  int runWrites = 0;
-  for (size_t p = s.find("restRun = "); p != std::string::npos; p = s.find("restRun = ", p + 1))
-    runWrites++;
-  check(runWrites == 2 && s.find("uint8_t restRun = RUN_WAKE, restKept = RESTING_NO;") !=
-        std::string::npos && s.find("RTC_DATA_ATTR uint8_t restRun") == std::string::npos,
+  check(count(s, "restRun = ") == 2 &&
+        s.find("RTC_DATA_ATTR uint8_t restRun") == std::string::npos,
         "source: nothing else sets the run, and it lives in the run, not RTC memory");
-  size_t save = s.find("if (resting != restKept) saveRest();", call);
   size_t paint = s.find("restingScreen();", call);
-  check(save != std::string::npos && paint != std::string::npos && save < paint,
-        "source: flash follows resting, before the resting screen's refresh");
-  size_t stop = s.find("if (g != RG_GO) {", call);
-  size_t ret = s.find("return;", stop);
-  size_t jf = s.find("justFull = true;", stop);
-  check(stop != std::string::npos && jf != std::string::npos && jf < ret &&
-        ret - stop < 600,
-        "source: a rest stops the draw and holds back the closing partial");
-  // saveRest writes the "rest" key and nothing else writes it
-  size_t sr = s.find("void saveRest() {");
-  check(sr != std::string::npos && s.find("p.putUChar(\"rest\", resting);", sr) < s.find("\n  }", sr),
-        "source: saveRest() writes resting to flash");
-  int keyWrites = 0;
-  for (size_t p = s.find("\"rest\""); p != std::string::npos; p = s.find("\"rest\"", p + 1))
-    keyWrites++;
-  check(keyWrites == 2, "source: the \"rest\" key is read in loadRest() and written in saveRest() only");
-  // the buttons: held before anything a press can start, flash kept in step
-  size_t hb = s.find("void handleButtonPress() override {");
-  size_t hold = s.find("bool restHeld = restHoldsButtons(resting, chargeState() != 0);", hb);
-  size_t hsave = s.find("if (resting != restWas) saveRest();", hold);
-  size_t held = s.find("if (restHeld) {", hold);
-  size_t holdRet = s.find("return;", held);
-  size_t firstAct = s.find("wakeMin += catchUpWakeClock();", hb);
-  check(hb != std::string::npos && hold != std::string::npos && firstAct != std::string::npos &&
-        hsave < held && held < firstAct && holdRet < firstAct,
-        "source: a press is held, and returns, before it touches anything");
-  std::string before = s.substr(hb, hold - hb);
-  check(before.find("sanitizeState();") != std::string::npos &&
-        before.find("myConnectWiFi") == std::string::npos &&
-        before.find("openMenu") == std::string::npos &&
-        before.find("vibMotor") == std::string::npos &&
-        before.find("buzz(") == std::string::npos,
+  size_t sleep = s.find("if (g != RG_GO) { restSleep(); return; }", call);
+  size_t prefs2 = s.find("loadPrefs();", call);
+  check(paint != std::string::npos && sleep != std::string::npos && paint < sleep &&
+        sleep < prefs2 && s.find("justFull = true;", call) > prefs2,
+        "source: a new rest paints once, and every rest sleeps before anything else");
+  std::string rs = bodyOf(s, "  void restSleep() {");
+  check(rs.find("esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);") != std::string::npos &&
+        rs.find("deepSleep();") != std::string::npos &&
+        rs.find("display") == std::string::npos && rs.find("vibMotor") == std::string::npos,
+        "source: restSleep() only clears the wake sources and calls Watchy's deepSleep()");
+  // flash through the IDF calls, every status kept
+  std::string lr = bodyOf(s, "  uint8_t loadRest() {");
+  check(lr.find("nvs_open(\"btcchrono\", NVS_READONLY, &h);") != std::string::npos &&
+        lr.find("nvs_get_u8(h, REST_KEY, &v);") != std::string::npos &&
+        lr.find("keptFrom(true, g == ESP_ERR_NVS_NOT_FOUND, g == ESP_OK, v)") != std::string::npos &&
+        lr.find("keptFrom(false,") != std::string::npos &&
+        lr.find("Preferences") == std::string::npos && lr.find("getUChar") == std::string::npos,
+        "source: loadRest() reads with status, and only NOT_FOUND on an open namespace is absent");
+  std::string sr = bodyOf(s, "  bool storeRest(uint8_t v) {");
+  check(sr.find("nvs_set_u8(h, REST_KEY, v);") != std::string::npos &&
+        sr.find("if (e == ESP_OK) e = nvs_commit(h);") != std::string::npos &&
+        sr.find("return e == ESP_OK;") != std::string::npos,
+        "source: storeRest() is true only when set and commit both succeed");
+  check(count(s, "(h, REST_KEY") == 2 && count(s, "\"rest1\"") == 0,
+        "source: the key is read in loadRest() and written in storeRest() only");
+  // the buttons: entry, after the first dispatch, and every fast-loop step
+  std::string hb = bodyOf(s, "  void handleButtonPress() override {");
+  size_t hold = hb.find("if (restStopsPress()) {");
+  size_t firstAct = hb.find("wakeMin += catchUpWakeClock();");
+  size_t before = hb.find("    if (restStopsPress()) return;\n    // fast loop");
+  size_t loop = hb.find("while (!timeout) {");
+  size_t step = hb.find("if (restStopsPress()) return;", loop);
+  size_t next = hb.find("if (millis() - lastTimeout > 5000)", loop);
+  check(hold != std::string::npos && firstAct != std::string::npos && hold < firstAct &&
+        before != std::string::npos && before < loop && step != std::string::npos &&
+        step < next,
+        "source: a rest stops a press at entry, before the fast loop and at every step of it");
+  check(hb.substr(0, hold).find("myConnectWiFi") == std::string::npos &&
+        hb.substr(0, hold).find("openMenu") == std::string::npos &&
+        hb.substr(0, hold).find("vibMotor") == std::string::npos,
         "source: before the hold, only the state check and ship mode");
-  // nothing else may write the rest state
-  int writes = 0;
-  for (size_t p = s.find("resting = "); p != std::string::npos;
-       p = s.find("resting = ", p + 1)) writes++;
-  check(writes == 1, "source: only sanitizeState() writes resting outside rest_guard.h");
+  check(count(s, "resting = ") == 1, "source: only sanitizeState() writes resting outside rest_guard.h");
 }
 
 int main(int argc, char **argv) {
-#if !defined(REST_GUARD_API) || REST_GUARD_API < 2
-  printf("  (built against the a861396 header: adapter in use)\n");
-#endif
+  if (API < 3) printf("  (built against an older rest_guard.h, API %d: adapter in use)\n", API);
   entry();
   resets();
+  flashStates();
   charger();
+  entryWrites();
   cold();
   buttons();
   loops();
   if (argc > 1) callSite(argv[1]);
   else check(false, "source: sketch path given");
   printf("rest_guard_test: %d checks, %d failed\n", checks, fails);
-  return fails;
+  return fails > 125 ? 125 : fails;       // not a signal-looking status
 }

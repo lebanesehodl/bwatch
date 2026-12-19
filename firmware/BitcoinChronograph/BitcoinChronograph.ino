@@ -31,6 +31,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <Preferences.h>   // NVS: customer settings survive power loss
+#include <nvs.h>           // the rest flag: IDF calls, every status checked
 #include <WiFiMulti.h>     // roaming: try every saved network
 // (docked mode uses fast HTTP polling — no websocket library needed)
 #include <Bitcoin.h>            // uBitcoin: watch-only address derivation
@@ -7998,25 +7999,64 @@ public:
     if (!prePaint) menuOnGlass = false;
   }
   // How this run began, until the out-of-charge check has acted on it, and
-  // the rest as flash last had it (rest_guard.h). Not RTC: every wake starts
+  // what flash said about a rest (rest_guard.h). Not RTC: every wake starts
   // a new run.
   bool restRunAsked = false;
-  uint8_t restRun = RUN_WAKE, restKept = RESTING_NO;
-  // The rest in flash, so a reset that reloads RTC memory cannot end it.
-  // Written only when it changes: when a rest starts and when USB ends it.
+  uint8_t restRun = RUN_WAKE, restKept = KEPT_NONE;
+  // The rest in flash (NVS "btcchrono"/REST_KEY), so a reset that reloads
+  // RTC memory cannot end it. Through the IDF calls, not Preferences: its
+  // getUChar() returns the default on a failed open or read (core 2.0.17
+  // Preferences.cpp:345-356), and here a failure must hold, not release.
+  // Limit: the core erases the whole NVS partition before setup() when it
+  // finds no free pages or a newer format (esp32-hal-misc.c:250-263). That
+  // takes this flag with the Wi-Fi and wallet settings, and an erased store
+  // cannot be told from a new one; keptFrom() holds both until USB.
   uint8_t loadRest() {
-    Preferences p;
-    if (!p.begin("btcchrono", true)) return RESTING_NO;   // no namespace yet
-    uint8_t v = p.getUChar("rest", RESTING_NO);
-    p.end();
-    return v;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("btcchrono", NVS_READONLY, &h);
+    if (e != ESP_OK) {
+      Serial.printf("[batt] rest flag: open %s, held as a rest\n", esp_err_to_name(e));
+      return keptFrom(false, false, false, 0);
+    }
+    uint8_t v = 0;
+    esp_err_t g = nvs_get_u8(h, REST_KEY, &v);
+    nvs_close(h);
+    uint8_t k = keptFrom(true, g == ESP_ERR_NVS_NOT_FOUND, g == ESP_OK, v);
+    if (k == KEPT_UNSURE)
+      Serial.printf("[batt] rest flag: read %s (%u), held as a rest\n", esp_err_to_name(g), v);
+    return k;
   }
-  void saveRest() {
-    Preferences p;
-    p.begin("btcchrono", false);
-    p.putUChar("rest", resting);
-    p.end();
-    restKept = resting;
+  // true only when the value is set AND committed
+  bool storeRest(uint8_t v) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("btcchrono", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+      e = nvs_set_u8(h, REST_KEY, v);
+      if (e == ESP_OK) e = nvs_commit(h);
+      nvs_close(h);
+    }
+    if (e != ESP_OK)
+      Serial.printf("[batt] rest flag: writing %u failed (%s)\n", v, esp_err_to_name(e));
+    return e == ESP_OK;
+  }
+  // A rest ends the run here, whoever drew: nothing after the check may
+  // draw, buzz or start the radio. Watchy's showWatchFace() is not virtual,
+  // so on a reset, returning from the draw would run the library's own full
+  // refresh and buzz (Watchy.cpp:90-91) on the weak cell. Its deepSleep()
+  // does not return; the wake sources are cleared first, as its reset path
+  // does (Watchy.cpp:93).
+  void restSleep() {
+    Serial.flush();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    deepSleep();
+  }
+  // The button path's hold, at the handler's entry and at every step of its
+  // fast loop: true when a rest is up and the press must stop. On USB the
+  // rest ends, flash first (rest_guard.h).
+  bool restStopsPress() {
+    if (resting == RESTING_NO) return false;
+    return restHoldsButtons(resting, chargeState() != 0,
+                            [this](uint8_t v) { return storeRest(v); });
   }
   void drawFaceBody() {
     sanitizeState();
@@ -8040,26 +8080,21 @@ public:
         esp_reset_reason_t why = esp_reset_reason();
         restRun = why == ESP_RST_DEEPSLEEP ? RUN_WAKE
                 : why == ESP_RST_BROWNOUT  ? RUN_BROWNOUT : RUN_BOOT;
-        restKept = restRun == RUN_WAKE ? resting : loadRest();
+        restKept = restRun == RUN_WAKE ? (uint8_t)KEPT_NONE : loadRest();
       }
       int g = restGuard(resting, coldLowVolt, chargeState() != 0,
                         restRun, restKept, tempMode == TEMP_COLD,
-                        [this]() { return battVoltsTrue(); });
-      if (resting != restKept) saveRest();   // before the refresh below
-      if (g == RG_PAINT) {
+                        [this]() { return battVoltsTrue(); },
+                        [this](uint8_t v) { return storeRest(v); });
+      if (g == RG_PAINT) {              // flash was written first (rest_guard.h)
         Serial.println(resting == RESTING_BROWNOUT
           ? "[batt] brownout reset on the cell: resting until a charger"
           : "[batt] out of charge: resting until a charger");
         restingScreen();
       }
-      if (g != RG_GO) {
-        // nothing else gets drawn, and nothing else may be sent: a minute
-        // wake's closing partial (drawWatchFace) would put a buffer that
-        // nobody drew this wake over the resting screen. A full (the
-        // resting screen's own) already sets this; a hold sets it here.
-        justFull = true;
-        return;
-      }
+      // nothing else gets drawn, sent or started: no closing partial of a
+      // buffer nobody drew, no library refresh or buzz, no radio
+      if (g != RG_GO) { restSleep(); return; }   // (restSleep does not return)
     }
 
     if (dispMode == M_JOE) { drawJoeFace(); return; }
@@ -12691,11 +12726,8 @@ public:
     }
     // A rest holds the buttons too, before anything a press could start: a
     // menu over CHARGE TO RESUME, a haptic, the radio (rest_guard.h). On the
-    // charger the press ends the rest, in flash as well.
-    uint8_t restWas = resting;
-    bool restHeld = restHoldsButtons(resting, chargeState() != 0);
-    if (resting != restWas) saveRest();
-    if (restHeld) {
+    // charger the press ends the rest, flash first.
+    if (restStopsPress()) {
       pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
       pinMode(UP_BTN_PIN, BTN_ACTIVE ? INPUT : INPUT_PULLUP);
       pinMode(DOWN_BTN_PIN, INPUT);
@@ -12783,6 +12815,9 @@ public:
       if (wake & BACK_BTN_MASK) myShowMenu(menuIndex, false);
     }
 
+    // A draw above can have started a rest (it sleeps from the draw, but
+    // the press must not depend on that): stop before the fast loop.
+    if (restStopsPress()) return;
     // fast loop: keep responding while the user keeps pressing.
     // Watchface buttons are handled HERE too — previously they were
     // silently eaten for 5s after any press, which made scrolling the
@@ -12794,6 +12829,9 @@ public:
     waitAllRelease();   // the waking press may still be held
     bool dwellDone = false;
     while (!timeout) {
+      // every step: a rest that began in the last step's draw stops it all,
+      // before MENU, a long UP's fetch or the wallet dwell (Bitcoin, A)
+      if (restStopsPress()) return;
       if (millis() - lastTimeout > 5000) { timeout = true; }
       else if (!dwellDone && guiState == WATCHFACE_STATE && dispMode == M_WALT &&
                walletView == 0 && millis() - lastTimeout >= WAL_DWELL_MS &&

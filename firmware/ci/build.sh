@@ -75,8 +75,8 @@ watchy="$libs/Watchy/src"
   -c "$here/case_temp_test.cpp" -o "$tmp/case_temp_test.o"
 "$cxx" -o "$tmp/case_temp_test" "$tmp/case_temp_test.o" "$tmp/bma4.o"
 "$tmp/case_temp_test"
-# and the out-of-charge check (rest_guard.h): the old check's cases, the
-# brownout rest, and where the sketch calls it
+# and the out-of-charge check (rest_guard.h): the old check's cases, every
+# rest held until USB, flash, COLD, and where the sketch calls it
 "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
   "$here/rest_guard_test.cpp" -o "$tmp/rest_guard_test"
 "$tmp/rest_guard_test" "$sketch/BitcoinChronograph.ino"
@@ -84,6 +84,14 @@ watchy="$libs/Watchy/src"
 # and menu code, extracted and run against stubs
 python3 "$here/rest_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
   "$tmp/rest_path" "$cxx"
+# a rest that begins in the middle of the handler's fast loop (Bitcoin's
+# regression), and charger transitions there
+python3 "$here/fast_loop_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/fast_loop" "$cxx"
+# the check through the pinned library's own reset and wake paths: what each
+# run draws, buzzes, writes and starts, and that a rest ends it asleep
+python3 "$here/rest_boot_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$watchy" "$tmp/rest_boot" "$cxx"
 
 arduino-cli compile \
   --fqbn "$FQBN" \

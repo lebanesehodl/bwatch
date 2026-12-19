@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Host test for the rest's hold on the button path, run by build.sh.
 
-The sketch's own handleButtonPress(), openMenu(), dispatchMenu() and
-mySyncNTP() are extracted from BitcoinChronograph.ino unchanged and compiled
+The sketch's own handleButtonPress(), restStopsPress(), openMenu(),
+dispatchMenu() and mySyncNTP() are extracted from BitcoinChronograph.ino
+unchanged and compiled
 against stubs for I/O, drawing, the clock and the Wi-Fi join (which counts
 its calls). RTC state is kept as a deep-sleep button wake keeps it, and the
-rest's copy in flash as saveRest() keeps it. The harness follows Bitcoin's
+rest's copy in flash as storeRest() keeps it, with writes that can fail. The harness follows Bitcoin's
 review of PR #45 at bfa32f0 (button_bypass.py): there, MENU -> Settings ->
 Sync NTP started the radio during a brownout rest. At a861396 it still did
 during a flat-cell rest (Dec 19); that case is here too.
@@ -30,7 +31,7 @@ def extract(sig):
 
 
 methods = "\n".join(extract(s) for s in [
-    "  void openMenu() {", "  void dispatchMenu() {", "  void mySyncNTP() {",
+    "  bool restStopsPress() {", "  void openMenu() {", "  void dispatchMenu() {", "  void mySyncNTP() {",
     "  void handleButtonPress() override {"])
 
 pre = r'''
@@ -60,9 +61,9 @@ struct WiFiType { void mode(int){} } WiFi;
 struct SerialType { void println(const char*){} } Serial;
 static int FreeMonoBold9pt7b;
 struct Watch {
-  uint8_t resting = RESTING_NO, coldLowVolt = 0, restKept = RESTING_NO;
-  uint8_t flash = RESTING_NO; int flashWrites = 0;
-  void saveRest() { flash = resting; restKept = resting; ++flashWrites; }
+  uint8_t resting = RESTING_NO, coldLowVolt = 0;
+  uint8_t flash = RESTING_NO; int flashWrites = 0; bool flashFails = false;
+  bool storeRest(uint8_t v) { ++flashWrites; if (flashFails) return false; flash = v; return true; }
   int guiState = WATCHFACE_STATE, menuLevel = 0, menuIndex = 0, restState = REST_NONE;
   int evQueue = 0, evShown = 0, dispMode = 0, walletView = 0;
   bool shipMode = false, buttonWake = false, pressRun = false, fetchPending = false,
@@ -165,6 +166,16 @@ int main() {
       check(w.radioStarts == 1, what);
     }
   }
+  for (uint8_t k : K) {
+    // on the charger, but the clear does not reach flash: still held
+    const char *kn = k == RESTING_FLAT ? "flat" : "brownout";
+    Watch w; w.resting = k; w.flash = k; w.charger = 1; w.flashFails = true;
+    syncNtpByMenu(w);
+    std::snprintf(what, sizeof what, "%s rest, on the charger, the clear fails: nothing opens, no radio", kn);
+    check(w.menus == 0 && w.radioStarts == 0 && w.faces == 0, what);
+    std::snprintf(what, sizeof what, "%s rest, on the charger, the clear fails: still resting", kn);
+    check(w.resting == k && w.flash == k, what);
+  }
   {
     Watch w;
     syncNtpByMenu(w);
@@ -188,4 +199,4 @@ cpp.write_text(pre + methods + post)
 exe = work / "rest_path_test"
 subprocess.run([cxx, "-std=c++11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                 "-I", str(sketch), str(cpp), "-o", str(exe)], check=True)
-sys.exit(subprocess.run([str(exe)]).returncode)
+sys.exit(min(subprocess.run([str(exe)]).returncode, 125))
