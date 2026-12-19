@@ -7997,9 +7997,27 @@ public:
     }
     if (!prePaint) menuOnGlass = false;
   }
-  // this run's brownout reset, until the out-of-charge check has acted on
-  // it (rest_guard.h). Not RTC: every wake starts a new run.
-  bool brownoutAsked = false, brownoutPending = false;
+  // How this run began, until the out-of-charge check has acted on it, and
+  // the rest as flash last had it (rest_guard.h). Not RTC: every wake starts
+  // a new run.
+  bool restRunAsked = false;
+  uint8_t restRun = RUN_WAKE, restKept = RESTING_NO;
+  // The rest in flash, so a reset that reloads RTC memory cannot end it.
+  // Written only when it changes: when a rest starts and when USB ends it.
+  uint8_t loadRest() {
+    Preferences p;
+    if (!p.begin("btcchrono", true)) return RESTING_NO;   // no namespace yet
+    uint8_t v = p.getUChar("rest", RESTING_NO);
+    p.end();
+    return v;
+  }
+  void saveRest() {
+    Preferences p;
+    p.begin("btcchrono", false);
+    p.putUChar("rest", resting);
+    p.end();
+    restKept = resting;
+  }
   void drawFaceBody() {
     sanitizeState();
     if (shipMode) {                     // USB in: out of the box. Anything else
@@ -8011,23 +8029,27 @@ public:
     // Out of charge: put up the resting screen once and stop. Checked before
     // anything else is drawn, because a panel refresh at 3.3 V is exactly
     // what browns the chip out mid-frame and leaves half an image on the
-    // glass. Once resting, wakes only look for a charger.
-    // A brownout reset on the cell rests too, and stays resting until a
-    // charger is seen: unloaded, that cell reads fine again, and every true
-    // boot goes straight to the radio, which is what browned it out
-    // (Dec 18: a boot loop at WIFI SEARCHING until the cell was flat).
-    // The decision and its cases: rest_guard.h.
+    // glass. Once resting, wakes only look for a charger: a rest holds until
+    // USB, whatever the cell reads later and through any reset, or the
+    // rebound starts the radio again on a cell that cannot carry it (Dec 18
+    // and 19: a reset loop on #42 until the cell was flat). A brownout reset
+    // on the cell rests too. The decision and its cases: rest_guard.h.
     {
-      if (!brownoutAsked) {             // once per run: the reason holds
-        brownoutAsked = true;           // for all of it (rest_guard.h)
-        brownoutPending = esp_reset_reason() == ESP_RST_BROWNOUT;
+      if (!restRunAsked) {              // once per run: the reason holds
+        restRunAsked = true;            // for all of it (rest_guard.h)
+        esp_reset_reason_t why = esp_reset_reason();
+        restRun = why == ESP_RST_DEEPSLEEP ? RUN_WAKE
+                : why == ESP_RST_BROWNOUT  ? RUN_BROWNOUT : RUN_BOOT;
+        restKept = restRun == RUN_WAKE ? resting : loadRest();
       }
       int g = restGuard(resting, coldLowVolt, chargeState() != 0,
-                        brownoutPending, tempMode == TEMP_COLD,
+                        restRun, restKept, tempMode == TEMP_COLD,
                         [this]() { return battVoltsTrue(); });
+      if (resting != restKept) saveRest();   // before the refresh below
       if (g == RG_PAINT) {
-        if (resting == RESTING_BROWNOUT)
-          Serial.println("[batt] brownout reset on the cell: resting until a charger");
+        Serial.println(resting == RESTING_BROWNOUT
+          ? "[batt] brownout reset on the cell: resting until a charger"
+          : "[batt] out of charge: resting until a charger");
         restingScreen();
       }
       if (g != RG_GO) {
@@ -12667,14 +12689,18 @@ public:
       showFaceFull();
       return;
     }
-    // A brownout rest holds the buttons too, before anything a press could
-    // start: a menu over CHARGE TO RESUME, a haptic, the radio (rest_guard.h)
-    if (restHoldsButtons(resting, chargeState() != 0)) {
+    // A rest holds the buttons too, before anything a press could start: a
+    // menu over CHARGE TO RESUME, a haptic, the radio (rest_guard.h). On the
+    // charger the press ends the rest, in flash as well.
+    uint8_t restWas = resting;
+    bool restHeld = restHoldsButtons(resting, chargeState() != 0);
+    if (resting != restWas) saveRest();
+    if (restHeld) {
       pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
       pinMode(UP_BTN_PIN, BTN_ACTIVE ? INPUT : INPUT_PULLUP);
       pinMode(DOWN_BTN_PIN, INPUT);
       waitAllRelease();                // or the held button wakes it again
-      Serial.println("[batt] brownout rest: the press waits for a charger");
+      Serial.println("[batt] resting: the press waits for a charger");
       return;
     }
     wakeMin += catchUpWakeClock();     // a press can cut a long sleep short

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Host test for the brownout hold on the button path, run by build.sh.
+"""Host test for the rest's hold on the button path, run by build.sh.
 
 The sketch's own handleButtonPress(), openMenu(), dispatchMenu() and
 mySyncNTP() are extracted from BitcoinChronograph.ino unchanged and compiled
 against stubs for I/O, drawing, the clock and the Wi-Fi join (which counts
-its calls). RTC state is kept as a deep-sleep button wake keeps it. The
-harness follows Bitcoin's review of PR #45 at bfa32f0 (button_bypass.py):
-there, MENU -> Settings -> Sync NTP started the radio during a brownout rest.
+its calls). RTC state is kept as a deep-sleep button wake keeps it, and the
+rest's copy in flash as saveRest() keeps it. The harness follows Bitcoin's
+review of PR #45 at bfa32f0 (button_bypass.py): there, MENU -> Settings ->
+Sync NTP started the radio during a brownout rest. At a861396 it still did
+during a flat-cell rest (Dec 19); that case is here too.
 
   rest_path_test.py <BitcoinChronograph.ino> <sketch dir> <work dir> [c++]
 
@@ -58,7 +60,9 @@ struct WiFiType { void mode(int){} } WiFi;
 struct SerialType { void println(const char*){} } Serial;
 static int FreeMonoBold9pt7b;
 struct Watch {
-  uint8_t resting = RESTING_NO, coldLowVolt = 0;
+  uint8_t resting = RESTING_NO, coldLowVolt = 0, restKept = RESTING_NO;
+  uint8_t flash = RESTING_NO; int flashWrites = 0;
+  void saveRest() { flash = resting; restKept = resting; ++flashWrites; }
   int guiState = WATCHFACE_STATE, menuLevel = 0, menuIndex = 0, restState = REST_NONE;
   int evQueue = 0, evShown = 0, dispMode = 0, walletView = 0;
   bool shipMode = false, buttonWake = false, pressRun = false, fetchPending = false,
@@ -103,59 +107,75 @@ static void syncNtpByMenu(Watch &w) {
   w.menuIndex = 2; w.handleButtonPress();
 }
 int main() {
-  {
-    Watch w; w.resting = RESTING_BROWNOUT;
-    syncNtpByMenu(w);
-    std::printf("  brownout rest, no charger: menus %d, radio %d, rest %u\n",
-                w.menus, w.radioStarts, w.resting);
-    check(w.menus == 0 && w.guiState == WATCHFACE_STATE,
-          "brownout rest, no charger: MENU opens nothing");
-    check(w.radioStarts == 0, "brownout rest, no charger: Settings > Sync NTP starts no radio");
-    check(w.faces == 0, "brownout rest, no charger: nothing is drawn over the resting screen");
-    check(w.resting == RESTING_BROWNOUT, "brownout rest, no charger: the rest holds");
-    check(!w.buttonWake && !w.pressRun && w.awakeTill == 0,
-          "brownout rest, no charger: the press changes no wake state");
-    wakeMask = ACC_INT_MASK;                       // a shake, not a button
-    w.handleButtonPress();
-    check(w.faces == 0 && w.menus == 0, "brownout rest, no charger: a shake does nothing either");
-    wakeMask = MENU_BTN_MASK;
-  }
-  {
-    Watch w; w.resting = RESTING_BROWNOUT; w.charger = 1;
-    syncNtpByMenu(w);
-    std::printf("  brownout rest, on the charger: menus %d, radio %d, rest %u\n",
-                w.menus, w.radioStarts, w.resting);
-    check(w.menus >= 1 && w.guiState != WATCHFACE_STATE,
-          "brownout rest, on the charger: MENU opens the menu");
-    check(w.radioStarts == 1, "brownout rest, on the charger: Sync NTP starts the radio");
-    check(w.resting == RESTING_NO, "brownout rest, on the charger: the press ends the rest");
-  }
-  {
-    // Bitcoin's recovery sequence (1aa6344): MENU on the charger, then
-    // unplugged before any face draw, then the menu path again
-    Watch w; w.resting = RESTING_BROWNOUT; w.charger = 1;
-    w.handleButtonPress();
-    int m1 = w.menus;
-    w.charger = 0;                                 // unplugged, no draw between
-    w.guiState = WATCHFACE_STATE; w.menuLevel = 0;
-    syncNtpByMenu(w);
-    std::printf("  charger press, then unplugged: menus %d, radio %d, rest %u\n",
-                w.menus, w.radioStarts, w.resting);
-    check(m1 >= 1, "recovery: the press on the charger opens the menu");
-    check(w.resting == RESTING_NO, "recovery: unplugged afterwards, the rest stays over");
-    check(w.menus > m1, "recovery: the next MENU opens the menu");
-    check(w.radioStarts == 1, "recovery: and Settings > Sync NTP works");
-  }
-  {
-    Watch w; w.resting = RESTING_FLAT;
-    syncNtpByMenu(w);
-    check(w.menus >= 1 && w.radioStarts == 1,
-          "flat-cell rest: the buttons behave as before (not held)");
+  const uint8_t K[] = { RESTING_FLAT, RESTING_BROWNOUT };
+  char what[120];
+  for (uint8_t k : K) {
+    const char *kn = k == RESTING_FLAT ? "flat" : "brownout";
+    {
+      Watch w; w.resting = k; w.flash = k;
+      syncNtpByMenu(w);
+      std::printf("  %s rest, no charger: menus %d, radio %d, rest %u\n",
+                  kn, w.menus, w.radioStarts, w.resting);
+      std::snprintf(what, sizeof what, "%s rest, no charger: MENU opens nothing", kn);
+      check(w.menus == 0 && w.guiState == WATCHFACE_STATE, what);
+      std::snprintf(what, sizeof what, "%s rest, no charger: Settings > Sync NTP starts no radio", kn);
+      check(w.radioStarts == 0, what);
+      std::snprintf(what, sizeof what, "%s rest, no charger: nothing is drawn over the resting screen", kn);
+      check(w.faces == 0, what);
+      std::snprintf(what, sizeof what, "%s rest, no charger: the rest holds, flash untouched", kn);
+      check(w.resting == k && w.flash == k && w.flashWrites == 0, what);
+      std::snprintf(what, sizeof what, "%s rest, no charger: the press changes no wake state", kn);
+      check(!w.buttonWake && !w.pressRun && w.awakeTill == 0, what);
+      wakeMask = ACC_INT_MASK;                       // a shake, not a button
+      w.handleButtonPress();
+      std::snprintf(what, sizeof what, "%s rest, no charger: a shake does nothing either", kn);
+      check(w.faces == 0 && w.menus == 0, what);
+      wakeMask = MENU_BTN_MASK;
+    }
+    {
+      Watch w; w.resting = k; w.flash = k; w.charger = 1;
+      syncNtpByMenu(w);
+      std::printf("  %s rest, on the charger: menus %d, radio %d, rest %u\n",
+                  kn, w.menus, w.radioStarts, w.resting);
+      std::snprintf(what, sizeof what, "%s rest, on the charger: MENU opens the menu", kn);
+      check(w.menus >= 1 && w.guiState != WATCHFACE_STATE, what);
+      std::snprintf(what, sizeof what, "%s rest, on the charger: Sync NTP starts the radio", kn);
+      check(w.radioStarts == 1, what);
+      std::snprintf(what, sizeof what, "%s rest, on the charger: the press ends the rest, in flash too", kn);
+      check(w.resting == RESTING_NO && w.flash == RESTING_NO && w.flashWrites == 1, what);
+    }
+    {
+      // Bitcoin's recovery sequence (1aa6344): MENU on the charger, then
+      // unplugged before any face draw, then the menu path again
+      Watch w; w.resting = k; w.flash = k; w.charger = 1;
+      w.handleButtonPress();
+      int m1 = w.menus;
+      w.charger = 0;                                 // unplugged, no draw between
+      w.guiState = WATCHFACE_STATE; w.menuLevel = 0;
+      syncNtpByMenu(w);
+      std::printf("  %s rest, charger press, then unplugged: menus %d, radio %d, rest %u\n",
+                  kn, w.menus, w.radioStarts, w.resting);
+      std::snprintf(what, sizeof what, "%s recovery: the press on the charger opens the menu", kn);
+      check(m1 >= 1, what);
+      std::snprintf(what, sizeof what, "%s recovery: unplugged afterwards, no stale hold", kn);
+      check(w.resting == RESTING_NO && w.flash == RESTING_NO, what);
+      std::snprintf(what, sizeof what, "%s recovery: the next MENU opens the menu", kn);
+      check(w.menus > m1, what);
+      std::snprintf(what, sizeof what, "%s recovery: and Settings > Sync NTP works", kn);
+      check(w.radioStarts == 1, what);
+    }
   }
   {
     Watch w;
     syncNtpByMenu(w);
-    check(w.menus >= 1 && w.radioStarts == 1, "no rest: MENU > Settings > Sync NTP as before");
+    check(w.menus >= 1 && w.radioStarts == 1 && w.flashWrites == 0,
+          "no rest: MENU > Settings > Sync NTP as before, no flash write");
+  }
+  {
+    Watch w; w.charger = 1;
+    syncNtpByMenu(w);
+    check(w.menus >= 1 && w.radioStarts == 1 && w.flashWrites == 0,
+          "no rest, on the charger: as before, no flash write");
   }
   std::printf("rest_path_test: %d checks, %d failed\n", checks, fails);
   return fails;
