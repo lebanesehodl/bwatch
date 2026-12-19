@@ -68,6 +68,7 @@ struct IPAddress {};
 static uint32_t dnsMs = 0;
 struct WiFiStub { bool hostByName(const char *, IPAddress &) { nowMs += dnsMs; return true; } } WiFi;
 struct EspStub { unsigned getFreeHeap() { return 150000; } unsigned getMaxAllocHeap() { return 90000; } } ESP;
+static unsigned uxTaskGetStackHighWaterMark(void *) { return 4000; }   // the bench's line only
 struct SerialStub { template <typename... A> void printf(const char *, A...) {} } Serial;
 // what this attempt does
 static uint32_t connectMs = 0;       // how long the TCP + TLS would take
