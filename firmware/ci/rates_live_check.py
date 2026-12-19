@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Required live Coinbase shape/size alarm, not an availability guarantee.
 
-Coinbase's 32 KiB ceiling has a 28 KiB alarm; BitPay's separate 16 KiB
-ceiling has a 12 KiB alarm. A response at or above its alarm fails CI before
+Coinbase's 48 KiB ceiling has an explicit 40 KiB alarm; BitPay's separate
+16 KiB ceiling retains its 12 KiB alarm. A response at or above its alarm fails CI before
 it reaches the wrist's cap. Fetch/status,
 size and schema failures are distinct. No network failure is silently skipped.
 All responses remain untrusted. curl keeps certificate verification enabled,
@@ -26,15 +26,19 @@ URLS = {
     "bitpay": "https://bitpay.com/rates/BTC",
 }
 CODES = "USD EUR CAD JPY GBP CHF AUD CNY HKD SGD INR KRW BRL MXN ARS TRY ZAR NGN AED LBP".split()
+COINBASE_ALARM_BYTES = 40960  # intentionally NOT 7/8 of the 48 KiB ceiling
+COINBASE_RATE_MAX_CHARS = 64
 
 
 class Refused(Exception):
     pass
 
 
-def firmware_number(token):
-    """pxJsonNumber's lexical limit and binary64 conversion, before fiat bounds."""
-    if not 1 <= len(token) <= 31 or not re.fullmatch(
+def firmware_number(token, max_chars=31):
+    """Same grammar/conversion, with 64 only for Coinbase decoded rate strings."""
+    if max_chars not in (31, COINBASE_RATE_MAX_CHARS):
+        raise ValueError("unsupported numeric limit")
+    if not 1 <= len(token) <= max_chars or not re.fullmatch(
             r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", token):
         raise ValueError("not a bounded JSON number")
     value = float(token)
@@ -58,7 +62,7 @@ class JsonNumber:
 def assess(raw, cap, provider="coinbase"):
     if len(raw) > cap:
         raise Refused(f"CAP_EXCEEDED: {len(raw)} bytes > {cap}")
-    alarm = cap * 7 // 8 if provider == "coinbase" else cap * 3 // 4
+    alarm = COINBASE_ALARM_BYTES if provider == "coinbase" else cap * 3 // 4
     if len(raw) >= alarm:
         raise Refused(f"HEADROOM_LOW: {len(raw)} bytes >= alarm {alarm} (cap {cap})")
     try:
@@ -99,7 +103,7 @@ def assess(raw, cap, provider="coinbase"):
             if provider == "coinbase":
                 if not isinstance(rate, str):
                     raise ValueError("not a string number")
-                value = firmware_number(rate)
+                value = firmware_number(rate, COINBASE_RATE_MAX_CHARS)
             else:
                 if not isinstance(rate, JsonNumber):
                     raise ValueError("not a JSON number")

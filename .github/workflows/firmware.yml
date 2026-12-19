@@ -68,8 +68,8 @@ jobs:
           }
 
       # The public Coinbase answer grew beyond the old 16 KiB parser cap.
-      # Fail visibly on reachability/schema errors or at 28 KiB headroom,
-      # before the 32 KiB firmware ceiling. BitPay has an independent 12 KiB
+      # Fail visibly on reachability/schema errors or at 40 KiB headroom,
+      # before the 48 KiB firmware ceiling. BitPay has an independent 12 KiB
       # alarm against its 16 KiB cap. Never turn a network error into a passing
       # skip. One request per provider/workflow, not one per build leg.
       - name: Check live price-provider response headroom

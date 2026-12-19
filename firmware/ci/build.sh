@@ -117,6 +117,9 @@ CXX="$cxx" python3 "$here/price_radio_test.py" "$sketch/BitcoinChronograph.ino" 
 # not become a passing skip; local skips are explicitly labelled by the script.
 "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
   "$here/px_live_probe.cpp" -o "$tmp/px_live_probe"
+# Identical fixtures through the real framing/parser and the live schema
+# alarm, including Coinbase-only 64-character strings and unchanged raw31.
+python3 "$here/price_schema_parity_test.py" --probe "$tmp/px_live_probe"
 # Offline command stubs supply their own required/optional cases. Do not let
 # a caller's live requirement change those fixtures; the real probe below
 # still receives that requirement (always enabled in GitHub Actions).

@@ -44,10 +44,13 @@ M = [
   ("price_alarm.h", "return usd > 0 && usd < 1e12;", "return usd != 0 && usd < 1e12;", "pxUsable: negative accepted"),
   # event_queue.h
   # price_input.h: the Coinbase answers
+  ("price_input.h", "#define PX_COINBASE_RATE_MAX_CHARS 64", "#define PX_COINBASE_RATE_MAX_CHARS 31", "rates: restore the obsolete Coinbase-only 31-character limit"),
+  ("price_input.h", "return pxJsonNumberBounded<31>(s, n, out, isInt);", "return pxJsonNumberBounded<PX_COINBASE_RATE_MAX_CHARS>(s, n, out, isInt);", "number: raw/candle tokens accidentally inherit 64"),
+  ("price_input.h", "  return pxJsonNumberBounded<PX_COINBASE_RATE_MAX_CHARS>(s, n, out, isInt);", "  if (n > 31) n = 31;\n  return pxJsonNumberBounded<PX_COINBASE_RATE_MAX_CHARS>(s, n, out, isInt);", "rates: truncate to 31 before conversion"),
   ("price_input.h", "if (!pxJsonStr(doc[\"data\"][\"currency\"], &cur, &cn) || cn != 3 || memcmp(cur, \"BTC\", 3))\n    return false;", "", "rates: no BTC base check"),
   ("price_input.h", "cn != 3 || memcmp(cur, \"BTC\", 3)", "cn < 3 || memcmp(cur, \"BTC\", 3)", "rates: BTC as a prefix (BTCX passes)"),
-  ("price_input.h", "if (!pxJsonNumber(s, n, &v, &integer) || !pxUsable(v)) continue;", "if (!pxJsonNumber(s, n, &v, &integer)) continue;", "rates: zero/negative rate kept"),
-  ("price_input.h", "  if (i != n) return false;\n  char buf[32];", "  char buf[32];", "number: trailing garbage allowed"),
+  ("price_input.h", "if (!pxCoinbaseRateNumber(s, n, &v, &integer) || !pxUsable(v)) continue;", "if (!pxCoinbaseRateNumber(s, n, &v, &integer)) continue;", "rates: zero/negative rate kept"),
+  ("price_input.h", "  if (i != n) return false;\n  char buf[MaxChars + 1];", "  char buf[MaxChars + 1];", "number: trailing garbage allowed"),
   ("price_input.h", "  if (s[i] == '-') i++;\n  if (i >= n) return false;", "  if (s[i] == '-' || s[i] == '+') i++;\n  if (i >= n) return false;", "number: a leading + allowed"),
   ("price_input.h", "  if (s[i] == '0') i++;\n", "  if (s[i] == '0') { while (i < n && s[i] >= '0' && s[i] <= '9') i++; }\n", "number: leading zeros allowed"),
   ("price_input.h", "    if (!pxUsable(f[4])) return false;                            // a close\n", "", "candles: a zero/negative close kept"),

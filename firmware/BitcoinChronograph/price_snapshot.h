@@ -124,13 +124,13 @@ static inline int pxSnapCode(const char *key, size_t n,
 }
 
 static inline bool pxSnapRate(const char *p, size_t n, bool stringRate, float *out) {
-  char decoded[31]; size_t len = 0;
-  if (stringRate) {
-    if (!pxSnapString(p, n, decoded, sizeof decoded, &len)) return false;
-    p = decoded; n = len;
-  }
   double value;
-  if (!pxJsonNumber(p, n, &value, nullptr) || !pxUsable(value)) return false;
+  if (stringRate) { // Coinbase only: measured 33–37 decoded characters
+    char decoded[PX_COINBASE_RATE_MAX_CHARS]; size_t len = 0;
+    if (!pxSnapString(p, n, decoded, sizeof decoded, &len) ||
+        !pxCoinbaseRateNumber(decoded, len, &value, nullptr)) return false;
+  } else if (!pxJsonNumber(p, n, &value, nullptr)) return false;
+  if (!pxUsable(value)) return false;
   float v = (float)value;
   if (!pxUsable(v)) return false; // narrowing must not cross the exclusive bound
   *out = v;

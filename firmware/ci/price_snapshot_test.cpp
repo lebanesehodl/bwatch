@@ -90,6 +90,30 @@ int main() {
     for(int i=0;i<N;++i)check(ok&&out[i]==(float)std::strtod(PX_FIX_VALUES[i],nullptr),"real-size snapshot all20");
   }
 
+  // Exact required strings extracted from a public response that 9ce25a6
+  // refused. The padded full-size fixtures are CONSTRUCTED, not captures.
+  const std::string observed = pxObservedRates();
+  JsonDocument observedDoc;
+  bool observedJson = !deserializeJson(observedDoc, observed.data(), observed.size());
+  check(observedJson && !observed.empty(), "observed fixture is present and parses");
+  int longer = 0;
+  for (int i=0;i<N;++i) {
+    const char *v = observedDoc["data"]["rates"][CODES[i]] | "";
+    if (strlen(v)>31) ++longer;
+  }
+  check(longer==12, "observed fixture retains all 12 rates over the old limit");
+  for (size_t size : {size_t(27547), size_t(28242), size_t(PX_RATES_MAX_BYTES)}) {
+    std::string b=pxObservedRatesFixture(size); float out[N]={};
+    bool ok=pxParseCoinbaseSnapshot(b.data(),b.size(),CODES,N,out);
+    check(b.size()==size && ok, "constructed high-precision full-size answer accepted");
+    for (int i=0;i<N;++i) {
+      const char *v=observedDoc["data"]["rates"][CODES[i]] | "";
+      check(ok && out[i]==(float)std::strtod(v,nullptr), "observed high-precision rate kept whole");
+    }
+  }
+  refused(pxParseCoinbaseSnapshot, pxObservedRatesFixture(PX_RATES_MAX_BYTES+1),
+          "high-precision answer over body ceiling");
+
   const char *badCB[] = {"null", "true", "100000", "\"\"", "\"0\"", "\"-1\"",
     "\"1e12\"", "\"NaN\"", "\"inf\"", "\"100000oops\"",
     "\" 100000\"", "\"+100000\"", "\"0x10\"", "\"1e-100\"", "\"100000\\u0000x\""};
@@ -147,13 +171,39 @@ int main() {
         "exact 31/32 numeric fixtures");
   std::string quoted31="\""+rate31+"\"", quoted32="\""+rate32+"\"";
   accepted(pxParseCoinbaseSnapshot,coinbase(-1,0,quoted31.c_str()),"31-char Coinbase rate");
-  refused(pxParseCoinbaseSnapshot,coinbase(-1,0,quoted32.c_str()),"32-char Coinbase rate");
+  accepted(pxParseCoinbaseSnapshot,coinbase(-1,0,quoted32.c_str()),"32-char Coinbase string now supported");
   accepted(pxParseBitpaySnapshot,bitpay(-1,0,rate31.c_str()),"31-char BitPay rate");
   refused(pxParseBitpaySnapshot,bitpay(-1,0,rate32.c_str()),"32-char BitPay rate");
   accepted(pxParseBitpaySnapshot,bitpay(-1,-1,nullptr,-1,self31.c_str()),"31-char BTC self-rate");
   refused(pxParseBitpaySnapshot,bitpay(-1,-1,nullptr,-1,self32.c_str()),"32-char BTC self-rate");
   refused(pxParseCoinbaseSnapshot,coinbase(-1,0,"\"999999999999.999999999\""),"Coinbase binary64 rounds up to excluded ceiling");
   refused(pxParseBitpaySnapshot,bitpay(-1,0,"999999999999.999999999"),"BitPay binary64 rounds up to excluded ceiling");
+  const std::string rate64="100000."+std::string(57,'0'), rate65=rate64+"0";
+  check(rate64.size()==64 && rate65.size()==65 && PX_COINBASE_RATE_MAX_CHARS==64,
+        "Coinbase-only decoded limit is exactly 64");
+  std::string quoted64="\""+rate64+"\"", quoted65="\""+rate65+"\"";
+  accepted(pxParseCoinbaseSnapshot,coinbase(-1,0,quoted64.c_str()),"64-char Coinbase rate");
+  refused(pxParseCoinbaseSnapshot,coinbase(-1,0,quoted65.c_str()),"65-char Coinbase rate");
+  for (const char *suffix : {"oops", "e8", "e400", "\\u0000", "+1"}) {
+    std::string bad="\""+rate31+suffix+"\"";
+    refused(pxParseCoinbaseSnapshot,coinbase(-1,0,bad.c_str()),"junk/range/overflow beyond character 31");
+  }
+  // Escapes count as decoded characters, not their longer wire spelling.
+  std::string escaped64="\"100000.";
+  for(int i=0;i<57;++i) escaped64 += "\\u0030";
+  escaped64 += "\"";
+  accepted(pxParseCoinbaseSnapshot,coinbase(-1,0,escaped64.c_str()),"64 decoded characters with escapes");
+  double numeric=0; bool integer=false;
+  check(pxJsonNumber(rate31.data(),rate31.size(),&numeric,&integer) &&
+        !pxJsonNumber(rate32.data(),rate32.size(),&numeric,&integer),
+        "general numeric entry point remains 31 accepted / 32 refused");
+  check(pxJsonStrict(rate31.data(),rate31.size()) && !pxJsonStrict(rate32.data(),rate32.size()),
+        "whole-JSON raw numeric tokens do not inherit Coinbase's 64");
+  PxCandles cand;
+  std::string candle31="[[1800000000,90000,110000,100000,"+rate31+",1]]";
+  std::string candle32="[[1800000000,90000,110000,100000,"+rate32+",1]]";
+  check(pxParseCandles(candle31.data(),candle31.size(),&cand) &&
+        !pxParseCandles(candle32.data(),candle32.size(),&cand), "candles retain 31/32 numeric boundary");
   // 999999999999 is BELOW the bound, including after float rounding (the
   // nearest float to 1e12 is slightly below it). Do not reject valid rates
   // merely because they print as 1e12 at limited precision.

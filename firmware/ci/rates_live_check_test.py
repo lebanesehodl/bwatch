@@ -29,12 +29,34 @@ def padded(size):
     body = json.dumps(doc).encode()
     return body + b" " * (size - len(body))
 
-cap = 32768
-check(live.assess(padded(22000), cap).startswith("OK:"), "real-size accepted")
-check(live.assess(padded(28671), cap).startswith("OK:"), "one byte under alarm")
-for size in (28672, 30000, 32768):
+cap = 49152
+check(live.COINBASE_ALARM_BYTES == 40960, "Coinbase alarm is explicit 40 KiB, not 7/8 of cap")
+check(live.assess(padded(22000), cap).startswith("OK:"), "earlier real-size accepted")
+check(live.assess(padded(28242), cap).startswith("OK:"), "current real-size below alarm")
+check(live.assess(padded(40959), cap).startswith("OK:"), "one byte under 40 KiB alarm")
+for size in (40960, 43008, 49152):
     refuse(lambda: live.assess(padded(size), cap), "HEADROOM_LOW:")
-refuse(lambda: live.assess(padded(32769), cap), "CAP_EXCEEDED:")
+refuse(lambda: live.assess(padded(49153), cap), "CAP_EXCEEDED:")
+observed = (Path(__file__).parent / "fixtures" / "coinbase-required-high-precision.json").read_bytes()
+observed_rates = json.loads(observed)["data"]["rates"]
+check(sum(len(v) > 31 for v in observed_rates.values()) == 12, "fixture keeps 12 observed long rates")
+check(live.assess(observed, cap).startswith("OK:"), "observed high-precision required rates")
+# Constructed, not captured: observed required strings plus unrelated assets.
+for size in (27547, 28242, 40959, 40960):
+    doc = json.loads(observed)
+    i = 0
+    while True:
+        raw = json.dumps(doc, separators=(",", ":")).encode()
+        if len(raw) + 32 > size:
+            break
+        doc["data"]["rates"][f"H{i:04d}"] = "1234567.123456789012"
+        i += 1
+    check(len(raw) <= size, "constructed high-precision fixture fits target")
+    raw += b" " * (size - len(raw))
+    if size < 40960:
+        check(live.assess(raw, cap).startswith("OK:"), "constructed full-size long rates accepted")
+    else:
+        refuse(lambda: live.assess(raw, cap), "HEADROOM_LOW:")
 for body in (b"", b"{}", b"[]", b"null", b"{", padded(1000) + b"{}",
              padded(1000).replace(b'"BTC"', b'"USD"'),
              padded(1000).replace(b'"USD": "100000.00"', b'"USD": 100000'),
@@ -93,7 +115,7 @@ self31="1."+"0"*29
 self32=self31+"0"
 check(len(rate31)==31 and len(rate32)==32 and len(self31)==31 and len(self32)==32,
       "exact numeric token boundary fixtures")
-for provider,ceiling in (("coinbase",32768),("bitpay",16384)):
+for provider,ceiling in (("coinbase",49152),("bitpay",16384)):
     def body_with(token):
         if provider=="coinbase":
             return padded(1000).replace(b'"USD": "100000.00"',
@@ -102,7 +124,16 @@ for provider,ceiling in (("coinbase",32768),("bitpay",16384)):
                                 ('"USD", "rate": '+token).encode())
     check(live.assess(body_with(rate31),ceiling,provider).startswith("OK:"),
           provider+" accepts exactly 31 numeric characters")
-    refuse(lambda:live.assess(body_with(rate32),ceiling,provider),"BODY_INVALID:")
+    if provider == "coinbase":
+        rate64 = "100000." + "0" * 57
+        check(len(rate64) == 64, "64 decoded-character fixture")
+        check(live.assess(body_with(rate32),ceiling,provider).startswith("OK:"), "Coinbase 32 now supported")
+        check(live.assess(body_with(rate64),ceiling,provider).startswith("OK:"), "Coinbase exactly 64 accepted")
+        refuse(lambda:live.assess(body_with(rate64+"0"),ceiling,provider),"BODY_INVALID:")
+        for suffix in ("oops", "e8", "e400", "\u0000", "+1"):
+            refuse(lambda:live.assess(body_with(rate31+suffix),ceiling,provider),"BODY_INVALID:")
+    else:
+        refuse(lambda:live.assess(body_with(rate32),ceiling,provider),"BODY_INVALID:")
     refuse(lambda:live.assess(body_with("1e-100"),ceiling,provider),"BODY_INVALID:")
     # strtod rounds this to the excluded 1e12 boundary, despite an exact
     # decimal comparison saying it is smaller. Firmware judges binary64.
@@ -118,10 +149,21 @@ for token,ok in ((self31,True),(self32,False)):
 # Required-entry limits must not reject long unrelated Coinbase strings.
 unknown=padded(1000).replace(b'"USD": "100000.00"',
                           b'"USD": "100000.00", "OOKI": "2600000000000000.123456789012345678"')
-check(live.assess(unknown,32768).startswith("OK:"),"unrelated long Coinbase string preserved")
+check(live.assess(unknown,49152).startswith("OK:"),"unrelated long Coinbase string preserved")
 # json.loads decodes escapes before Coinbase's string-number length check,
 # matching the firmware rather than imposing a raw JSON-string length cap.
 escaped=padded(1000).replace(b'"USD": "100000.00"',
                           b'"USD": "1\\u0030\\u0030\\u0030\\u0030\\u0030"')
-check(live.assess(escaped,32768).startswith("OK:"),"decoded Coinbase string length")
+check(live.assess(escaped,49152).startswith("OK:"),"decoded Coinbase string length")
+escaped64=padded(1000).replace(b'"USD": "100000.00"',
+                           b'"USD": "100000.' + b'\\u0030'*57 + b'"')
+check(live.assess(escaped64,49152).startswith("OK:"), "Coinbase 64 decoded characters with escapes")
+# Raw JSON tokens (even unrelated ones) keep pxJsonStrict's 31-character
+# grammar bound, rather than inheriting the Coinbase string specialization.
+raw31=padded(1000).replace(b'"USD": "100000.00"', b'"USD": "100000.00", "raw": '+rate31.encode())
+raw32=padded(1000).replace(b'"USD": "100000.00"', b'"USD": "100000.00", "raw": '+rate32.encode())
+check(live.assess(raw31,49152).startswith("OK:"), "31-character raw token remains accepted")
+refuse(lambda:live.assess(raw32,49152),"BODY_INVALID:")
+with patch.object(live, "COINBASE_RATE_MAX_CHARS", 31):
+    refuse(lambda:live.assess(observed,49152),"BODY_INVALID:")
 print(f"rates_live_check_test: {checks} checks passed (offline)")

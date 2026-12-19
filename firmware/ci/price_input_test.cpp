@@ -32,6 +32,19 @@ static float usdOf(const char *body, bool *ok = nullptr) {
 
 static void testRates() {
   bool ok; float fresh[3];
+  const std::string number31="100000."+std::string(24,'0'), number32=number31+"0";
+  double numeric=0; bool integer=false;
+  check(pxJsonNumber(number31.data(),number31.size(),&numeric,&integer) &&
+        !pxJsonNumber(number32.data(),number32.size(),&numeric,&integer),
+        "number: ordinary conversion keeps the 31/32 boundary");
+  check(pxJsonStrict(number31.data(),number31.size()) && !pxJsonStrict(number32.data(),number32.size()),
+        "number: raw JSON keeps the 31/32 boundary");
+  const std::string number64="100000."+std::string(57,'0');
+  auto quote=[](const std::string &v){return std::string("{\"data\":{\"currency\":\"BTC\",\"rates\":{\"USD\":\"")+v+"\"}}}";};
+  check(usdOf(quote(number64).c_str(),&ok)==100000 && ok,"rates: Coinbase exactly 64 accepted");
+  check(usdOf(quote(number64+"0").c_str(),&ok)==0 && ok,"rates: Coinbase 65 has no usable rate");
+  for(const char *suffix:{"oops","e8","e400"})
+    check(usdOf(quote(number31+suffix).c_str(),&ok)==0 && ok,"rates: suffix beyond 31 is checked, never truncated");
   check(usdOf(R"({"data":{"currency":"BTC","rates":{"USD":"100000.00"}}})", &ok) == 100000.0f && ok,
         "rates: control BTC/USD");
   check(usdOf(R"({"data":{"currency":"BTC","rates":{"EUR":"95000"}}})", &ok) == 0 && ok,
@@ -90,6 +103,16 @@ static void testRates() {
   { std::string body=pxRatesFixture(PX_RATES_MAX_BYTES+1);float rates[20];
     check(!pxParseRates(body.data(),body.size(),PX_FIX_CODES,20,rates), "rates: real-size fixture over cap refused");
     for(float v:rates)check(v==0,"rates: oversize answer publishes no currency"); }
+  // The legacy Coinbase extractor shares the same provider-specific string
+  // conversion as the atomic snapshot, without widening raw JSON numbers.
+  { std::string body=pxObservedRatesFixture(27547); float rates[20];
+    JsonDocument doc; std::string observed=pxObservedRates();
+    bool decoded=!deserializeJson(doc,observed.data(),observed.size());
+    bool accepted=pxParseRates(body.data(),body.size(),PX_FIX_CODES,20,rates);
+    check(decoded && body.size()==27547 && accepted,"rates: observed long precision accepted at real size");
+    for(int i=0;i<20;++i){const char *v=doc["data"]["rates"][PX_FIX_CODES[i]] | "";
+      check(accepted && rates[i]==(float)std::strtod(v,nullptr),"rates: observed precision retained for every required currency");}
+  }
   // strict JSON, before ArduinoJson's leniency (Bitcoin's review of 491a0f7)
   const char *notJson[] = {
     "{'data':{'currency':'BTC','rates':{'USD':'94000'}}}",
