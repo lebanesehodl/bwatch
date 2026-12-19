@@ -9009,6 +9009,10 @@ public:
     // status tag: LIVE when fresh, OLD nH when stale, NO PRICE / NO DATA when
     // never
     char tag[10];
+    // HGT, MEM, SUP, HLV show heights (estHeight) and the mempool, no price:
+    // their tag is the height's age, never the price's (Voice, Bitcoin)
+    const bool heightFace = dispMode == M_HGHT || dispMode == M_MEMP ||
+                            dispMode == M_SUPL || dispMode == M_HALV;
     if (walletScanArmed) strcpy(tag, "SCAN");
     else if (captivePortal) strcpy(tag, "PRTL");  // a login page is in the way
     else if (travelActive) strcpy(tag, "TRVL");   // nothing here is now
@@ -9028,20 +9032,19 @@ public:
                                                        // CHG only while the IC
                                                        // says charging; USB
                                                        // otherwise (charge_state.h)
-    // No price yet (haveData is the price's flag, nothing else's). HGT and
-    // MEM do not show one: they keep their height's own age below, so a live
-    // tip is not called anything else because the price failed. The words are
-    // Voice's proposal, pending its review: NO PRICE when chain data came,
-    // NO DATA when nothing has. Was DEMO, the demo wallet's word too.
-    else if (!haveData && dispMode != M_HGHT && dispMode != M_MEMP)
+    // No price yet (haveData is the price's flag, nothing else's): NO PRICE
+    // when chain data came, NO DATA when nothing has (Voice's words, pending
+    // its final copy). Was DEMO, the demo wallet's word too. A height face
+    // never says NO PRICE: a live tip is not called anything else because
+    // the price failed; with no height at all it has no data.
+    else if (!haveData && !heightFace)
       strcpy(tag, blockHeight > 0 ? "NO PRICE" : "NO DATA");
-    else if (!haveData && blockHeight <= 0) strcpy(tag, "NO DATA");
+    else if (heightFace && blockHeight <= 0) strcpy(tag, "NO DATA");
     else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));
     else {
       // the fetch cadence is 15 min, so 20 means a cycle was actually
       // missed. an hour of "LIVE" would cover three failures in a row.
-      long e = (dispMode == M_HGHT || dispMode == M_MEMP) ? heightStaleMinutes()
-                                                          : staleMinutes();
+      long e = heightFace ? heightStaleMinutes() : staleMinutes();
       // COLD (fulls only, fetches wait) stands in for LIVE only: a cold
       // watch's numbers age fastest, so OLD and DEMO must still win
       if (e < staleAfter()) strcpy(tag, tempMode == TEMP_COLD ? "COLD" : "LIVE");

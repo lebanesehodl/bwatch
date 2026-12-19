@@ -15,8 +15,9 @@ What it holds (Lead's rulings, Dec 19):
     unplug it is the last full fetch's again, which can only overstate it,
     until the next full fetch;
   - a cold dock (no price yet) gets one from a light poll (haveData);
-  - the tag: HGT and MEM keep their height's age when the price failed; the
-    other faces say NO PRICE (chain data came) or NO DATA (nothing did);
+  - the tag: HGT, MEM, SUP and HLV keep their height's age (NO DATA with no
+    height); the other faces say NO PRICE (chain data came) or NO DATA
+    (nothing did) when there is no price;
     SCAN, PRTL, TRVL, FTCH, DOCK, HOT and the charge tags still outrank it.
 
 usage: price_dock_test.py <sketch.ino> <sketch dir> <work dir>
@@ -224,6 +225,12 @@ int main() {
     {"MEM, no price, live tip", M_MEMP, false, 900000, 1999, 0, "LIVE"},
     {"HGT, no price, tip 30 min old", M_HGHT, false, 900000, 1970, 0, "OLD 30M"},
     {"HGT, nothing fetched", M_HGHT, false, 0, 0, 0, "NO DATA"},
+    {"HGT, a price but no height yet", M_HGHT, true, 0, 0, 1995, "NO DATA"},
+    {"SUP, no price, live tip", M_SUPL, false, 900000, 1995, 0, "LIVE"},
+    {"HLV, no price, tip 30 min old", M_HALV, false, 900000, 1970, 0, "OLD 30M"},
+    {"SUP, price fresh, tip 2 h old: the height's age", M_SUPL, true, 900000, 1880, 1995, "OLD 2H"},
+    {"HLV, nothing fetched", M_HALV, false, 0, 0, 0, "NO DATA"},
+    {"CAP, a price but no height: its price's age", M_MCAP, true, 0, 0, 1995, "LIVE"},
     {"PRC, no price, chain data", M_PRICE, false, 900000, 1995, 0, "NO PRICE"},
     {"SAT, no price, chain data", M_SATS, false, 900000, 1995, 0, "NO PRICE"},
     {"CAP, nothing fetched", M_MCAP, false, 0, 0, 0, "NO DATA"},
