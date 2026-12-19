@@ -115,7 +115,8 @@ static uint32_t millis() { return ms; }
 static void delay(int d) { ms += (uint32_t)d; }
 struct IPAddress {};
 struct WiFiStub { bool hostByName(const char *, IPAddress &) { return true; } } WiFi;
-struct EspStub { unsigned getFreeHeap() { return 150000; } unsigned getMaxAllocHeap() { return 90000; } } ESP;
+struct EspStub { unsigned getFreeHeap() { return 150000; } unsigned getMinFreeHeap() { return 120000; }
+                 unsigned getMaxAllocHeap() { return 90000; } } ESP;
 static unsigned uxTaskGetStackHighWaterMark(void *) { return 4000; }   // the bench's line only
 struct sslclient_context { unsigned long socket_timeout = 0; };
 struct WiFiClientSecure {

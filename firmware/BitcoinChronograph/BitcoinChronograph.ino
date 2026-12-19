@@ -1393,10 +1393,13 @@ public:
     void starting(int p) { if (onStart) onStart(ctx, p); }
     // Serial only, for the bench (Lead's resource gate, Dec 19): the heap
     // before the buffer, with the buffer and the TLS session both up, and
-    // after both attempts; "stack free" is this task's least free stack so
-    // far, in bytes (ESP-IDF's high-water mark).
+    // after both attempts. "min free" is the least free heap since boot and
+    // "stack free" this task's least free stack so far, both in bytes and
+    // both cumulative (the handshake's and the parse's peaks included, not
+    // attributed to either).
     void *alloc(size_t n) {
-      Serial.printf("[px] heap free %u, largest %u, want %u, stack free %u\n", (unsigned)ESP.getFreeHeap(),
+      Serial.printf("[px] heap free %u, min free %u, largest %u, want %u, stack free %u\n",
+                    (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
                     (unsigned)ESP.getMaxAllocHeap(), (unsigned)n,
                     (unsigned)uxTaskGetStackHighWaterMark(nullptr));
       return malloc(n);
@@ -1421,9 +1424,9 @@ public:
           a->detail = c.lastError(e, sizeof e);
           phase = PXF_CONNECT;
         } else {
-          Serial.printf("[px] %s tls up: heap free %u, largest %u, stack free %u\n", pxName(p),
-                        (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(),
-                        (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+          Serial.printf("[px] %s tls up: heap free %u, min free %u, largest %u, stack free %u\n",
+                        pxName(p), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+                        (unsigned)ESP.getMaxAllocHeap(), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
           char req[160];
           int rn = pxRequest(req, sizeof req, p);
           uint32_t used = millis() - t0;
@@ -1469,7 +1472,8 @@ public:
                     pxPhaseName(at[k].phase), (long)at[k].detail,
                     (unsigned)at[k].bytes, (unsigned)at[k].ms);
     }
-    Serial.printf("[px] after: heap free %u, largest %u, stack free %u\n", (unsigned)ESP.getFreeHeap(),
+    Serial.printf("[px] after: heap free %u, min free %u, largest %u, stack free %u\n",
+                  (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
                   (unsigned)ESP.getMaxAllocHeap(), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
     if (prov == PXP_NONE) return PXP_NONE;
     for (int i = 0; i < NUM_CUR; i++) fxRate[i] = fresh[i];
