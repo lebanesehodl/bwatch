@@ -101,15 +101,15 @@ M = [
   ("price_input.h", "  if (day <= 0) return p;\n", "", "pair: no close still counts"),
   ("price_input.h", "  p.pct = (float)(((double)usd - day) / day * 100.0);", "  p.pct = (float)(((double)day - usd) / usd * 100.0);", "pair: percent the wrong way round"),
   # the sketch's price path (price_path_test.py, functions taken from the .ino)
-  ("BitcoinChronograph.ino", "    Px24Pair pair = px24Pair(&dayRefs, usd, now, px24DayOk(true, candleWake, wakeMin));",
-                             "    Px24Pair pair = { dayAgoUsd, btcChange24h, dayAgoFull };", "path: the price reuses the cached pair"),
+  ("BitcoinChronograph.ino", "      pair = px24Pair(&dayRefs, usd, now, px24DayOk(true, candleWake, wakeMin));",
+                             "      pair = { dayAgoUsd, btcChange24h, dayAgoFull };", "path: the price reuses the cached pair"),
   ("BitcoinChronograph.ino", "    btcChange24h = pair.pct;                     // all show this one pair\n", "", "path: PRC's percent left from another moment"),
   ("BitcoinChronograph.ino", "    dayRefs = refs;\n    Serial.printf(\"[chart]", "    dayRefs = refs;\n    { Px24Pair q = px24Pair(&refs, c.close[0], now, true); dayAgoUsd = q.day; dayAgoFull = q.ok; btcChange24h = q.pct; }\n    Serial.printf(\"[chart]", "path: candles publish PRC from their newest close"),
   ("BitcoinChronograph.ino", "    dayRefs = refs;\n    Serial.printf(\"[chart]", "    Serial.printf(\"[chart]", "path: candles keep no closes"),
   ("BitcoinChronograph.ino", "    uint32_t now = rtcUtcNow();                  // the one time for this price",
                              "    uint32_t now = rtcUtcNow() ? rtcUtcNow() : 1800001740;", "path: no clock, an older time stands in"),
-  ("BitcoinChronograph.ino", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow))\n", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow)) { if (dayAgoUsd > 0) btcChange24h = 0; }\n    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow))\n", "path: fetchAll writes PRC's 24H itself"),
-  ("BitcoinChronograph.ino", "            priceObserved(usdNow);          // alerts and PRC's 24H, one\n", "", "path: the dock observes nothing"),
+  ("BitcoinChronograph.ino", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow, &prov))\n", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow, &prov)) { if (dayAgoUsd > 0) btcChange24h = 0; }\n    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow, &prov))\n", "path: fetchAll writes PRC's 24H itself"),
+  ("BitcoinChronograph.ino", "    priceObserved(usdNow, prov == PXP_COINBASE);   // alerts and PRC's 24H, one\n", "", "path: the dock observes nothing"),
   ("event_queue.h", "typedef uint16_t ev_t;", "typedef uint8_t ev_t;", "events: ev_t back to uint8_t"),
   ("event_queue.h", "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (ev_t)~ev); }",
                     "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (uint8_t)~ev); }", "evClear: (uint8_t)~ev mask"),
@@ -148,7 +148,8 @@ def run(tmp, test):
 killed = 0
 for f, old, new, label in M:
   tmp = tempfile.mkdtemp()
-  for h in ("price_alarm.h", "event_queue.h", "price_input.h", "BitcoinChronograph.ino"): shutil.copy(os.path.join(SK, h), tmp)
+  for h in ("price_alarm.h", "event_queue.h", "price_input.h", "price_snapshot.h", "price_fetch.h",
+            "weather.h", "BitcoinChronograph.ino"): shutil.copy(os.path.join(SK, h), tmp)
   src = open(os.path.join(tmp, f)).read()
   olds, news = (old, new) if isinstance(old, tuple) else ((old,), (new,))
   for o, nw in zip(olds, news):
