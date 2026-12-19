@@ -9010,9 +9010,16 @@ public:
     // never
     char tag[10];
     // HGT, MEM, SUP, HLV show heights (estHeight) and the mempool, no price:
-    // their tag is the height's age, never the price's (Voice, Bitcoin)
+    // their tag is the height's age, never the price's (Voice, Bitcoin).
+    // FEE (fees) and WAL (the balance) are no price either, but have no clock
+    // of their own the watch keeps: their tag is the OLDER of the real ones,
+    // the tip's and, once there is a price, the price's. It can fall behind
+    // their data, never ahead of the tip or the price. A fee request that
+    // fails while the tip and the price answer still reads LIVE on FEE: no
+    // stamp says otherwise (a documented limit, Voice, Dec 19).
     const bool heightFace = dispMode == M_HGHT || dispMode == M_MEMP ||
                             dispMode == M_SUPL || dispMode == M_HALV;
+    const bool chainFace = dispMode == M_FEES || dispMode == M_WALT;
     if (walletScanArmed) strcpy(tag, "SCAN");
     else if (captivePortal) strcpy(tag, "PRTL");  // a login page is in the way
     else if (travelActive) strcpy(tag, "TRVL");   // nothing here is now
@@ -9032,19 +9039,25 @@ public:
                                                        // CHG only while the IC
                                                        // says charging; USB
                                                        // otherwise (charge_state.h)
-    // No price yet (haveData is the price's flag, nothing else's): NO PRICE
-    // when chain data came, NO DATA when nothing has (Voice's words, pending
-    // its final copy). Was DEMO, the demo wallet's word too. A height face
-    // never says NO PRICE: a live tip is not called anything else because
-    // the price failed; with no height at all it has no data.
-    else if (!haveData && !heightFace)
-      strcpy(tag, blockHeight > 0 ? "NO PRICE" : "NO DATA");
-    else if (heightFace && blockHeight <= 0) strcpy(tag, "NO DATA");
+    // MKT and BSK: their own reading's tag (its date, 15M DLY, NO DATA),
+    // price or none; their BTC comparisons print -- or nothing without one
     else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));
+    // No price yet (haveData is the price's flag, nothing else's): NO PRICE
+    // when chain data came, NO DATA when nothing has, on the faces whose
+    // number is a price (Voice's words, pending its final copy). Was DEMO,
+    // the demo wallet's word too. A height or chain face never says NO PRICE;
+    // with no height at all it has no data.
+    else if (!haveData && !heightFace && !chainFace)
+      strcpy(tag, blockHeight > 0 ? "NO PRICE" : "NO DATA");
+    else if ((heightFace || chainFace) && blockHeight <= 0) strcpy(tag, "NO DATA");
     else {
       // the fetch cadence is 15 min, so 20 means a cycle was actually
       // missed. an hour of "LIVE" would cover three failures in a row.
       long e = heightFace ? heightStaleMinutes() : staleMinutes();
+      if (chainFace) {
+        e = heightStaleMinutes();
+        if (haveData && staleMinutes() > e) e = staleMinutes();
+      }
       // COLD (fulls only, fetches wait) stands in for LIVE only: a cold
       // watch's numbers age fastest, so OLD and DEMO must still win
       if (e < staleAfter()) strcpy(tag, tempMode == TEMP_COLD ? "COLD" : "LIVE");

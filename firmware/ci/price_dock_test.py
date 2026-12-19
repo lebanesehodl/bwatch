@@ -16,8 +16,11 @@ What it holds (Lead's rulings, Dec 19):
     until the next full fetch;
   - a cold dock (no price yet) gets one from a light poll (haveData);
   - the tag: HGT, MEM, SUP and HLV keep their height's age (NO DATA with no
-    height); the other faces say NO PRICE (chain data came) or NO DATA
-    (nothing did) when there is no price;
+    height); FEE and WAL the older of the tip's and the price's ages, never
+    NO PRICE; MKT and BSK their own fiatTag() first; PRC, SAT and CAP say
+    NO PRICE (chain data came) or NO DATA (nothing did) when there is no
+    price; a fee request failing while tip and price answer still reads
+    LIVE on FEE (pinned: no fee stamp exists);
     SCAN, PRTL, TRVL, FTCH, DOCK, HOT and the charge tags still outrank it.
 
 usage: price_dock_test.py <sketch.ino> <sketch dir> <work dir>
@@ -234,8 +237,15 @@ int main() {
     {"PRC, no price, chain data", M_PRICE, false, 900000, 1995, 0, "NO PRICE"},
     {"SAT, no price, chain data", M_SATS, false, 900000, 1995, 0, "NO PRICE"},
     {"CAP, nothing fetched", M_MCAP, false, 0, 0, 0, "NO DATA"},
-    {"FEE, no price, chain data", M_FEES, false, 900000, 1995, 0, "NO PRICE"},
-    {"MKT, no price", M_FMKT, false, 900000, 1995, 0, "NO PRICE"},
+    {"FEE, no price, live tip: the tip's age", M_FEES, false, 900000, 1995, 0, "LIVE"},
+    {"WAL, no price, tip 30 min old", M_WALT, false, 900000, 1970, 0, "OLD 30M"},
+    {"FEE, nothing fetched", M_FEES, false, 0, 0, 0, "NO DATA"},
+    {"WAL, a price but no height", M_WALT, true, 0, 0, 1995, "NO DATA"},
+    {"FEE, tip fresh, price 90 min old: the older", M_FEES, true, 900000, 1999, 1910, "OLD 1H"},
+    {"WAL, price fresh, tip 2 h old: the older", M_WALT, true, 900000, 1880, 1995, "OLD 2H"},
+    {"FEE, both fresh: LIVE (a failed fee request cannot show: pinned limit)", M_FEES, true, 900000, 1999, 1999, "LIVE"},
+    {"MKT, no price: its own reading's tag first", M_FMKT, false, 900000, 1995, 0, "FIAT"},
+    {"BSK, nothing fetched: its own tag", M_FBSK, false, 0, 0, 0, "FIAT"},
     {"PRC, a fresh price", M_PRICE, true, 900000, 1995, 1995, "LIVE"},
     {"PRC, a price 90 min old", M_PRICE, true, 900000, 1995, 1910, "OLD 1H"},
     {"HGT, price fine, tip fresh", M_HGHT, true, 900000, 1999, 1900, "LIVE"},
