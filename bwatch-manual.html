@@ -583,6 +583,27 @@ footer a{color:var(--ink)}
         same, so trust it only on a charger and cable you know are good.</p>
       </div>
       <div class="note">
+        <div class="eyebrow">When the battery runs out</div>
+        <p>When the cell is out of charge, the watch first tries to record that in its flash
+        memory. It then paints <b>CHARGE TO RESUME</b> once, with the last block it saw, if it has one, and
+        sleeps. A reset the chip puts down to a brownout, on the cell, does the same.</p>
+        <p style="margin-top:10px">It stays there until a USB cable is in. A better reading
+        afterwards does not end it, and neither does a restart. Until then the buttons do
+        nothing: no menu, no Wi-Fi, no sync. A restart during the rest repaints and buzzes nothing. The
+        glass keeps what it shows, which is usually CHARGE TO RESUME. If the first paint was cut
+        short, it may be the previous face or a half-drawn image.</p>
+        <p style="margin-top:10px">Plug in and the watch clears the rest from flash first, then the
+        face returns. If the clear cannot be written, the watch stays resting, plugged in or
+        not, and tries again the next time it wakes.</p>
+        <p style="margin-top:10px">This holds for ordinary resets with intact, readable settings
+        flash. A marker that is missing from a store the watch can open reads as no rest; one it
+        cannot read, or does not recognise, reads as a rest. An update flash keeps
+        the marker. A full flash erases it, along with every setting, and the watch then holds
+        until USB: plug in after flashing. Nothing here promises to survive
+        a damaged flash. It does not repair the cause of a reset, and a watch at rest still
+        draws a little current.</p>
+      </div>
+      <div class="note">
         <div class="eyebrow">On the hotspot</div>
         <p>iPhone hotspots default to 5 GHz and the watch is 2.4 GHz only — turn on
         <b>Maximize Compatibility</b> or it will never see the network.</p>

@@ -67,6 +67,7 @@ vendored.
 | Step | Where |
 |---|---|
 | Charge to full | Plug in. The watch sleeps so the cell fills. DOCK opens on its own only when the charger reports it has finished; to open it sooner, press DOWN on the charging screen, or plug in and hold a button until the screen has redrawn. |
+| Out of charge | CHARGE TO RESUME holds until a USB cable is in, through any reading and any restart. See the manual, chapter 06. |
 | WiFi | MENU → Setup WiFi. Holds three networks — add a phone hotspot as one if you'd like. |
 | Wallet | MENU → Setup Wallet. Paste a **zpub**, never a seed. |
 | Timezone | MENU → Set Timezone. |
