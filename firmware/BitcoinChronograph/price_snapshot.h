@@ -211,7 +211,7 @@ static inline bool pxParseBitpaySnapshot(const char *body, size_t n,
       }
     }
     // Every row must identify itself as a code. Unknown codes need not have
-    // a usable rate: SHIB, for example, can legitimately exceed our bound.
+    // a usable rate: unrelated small-token denominations can exceed our bound.
     if (!code || codeLen < 2 || code[0] != '"') return false;
     bool self = pxSnapEquals(code, codeLen, "BTC");
     int i = pxSnapCode(code, codeLen, codes, count);

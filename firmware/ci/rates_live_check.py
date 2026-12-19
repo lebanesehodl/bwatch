@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Required live Coinbase shape/size alarm, not an availability guarantee.
 
-The 32 KiB firmware ceiling has a 28 KiB (7/8 ceiling) alarm. A response at
-or above the alarm fails CI before it reaches the wrist's cap. Fetch/status,
+Coinbase's 32 KiB ceiling has a 28 KiB alarm; BitPay's separate 16 KiB
+ceiling has a 12 KiB alarm. A response at or above its alarm fails CI before
+it reaches the wrist's cap. Fetch/status,
 size and schema failures are distinct. No network failure is silently skipped.
 All responses remain untrusted. curl keeps certificate verification enabled,
 does not follow redirects, limits the whole request to 20 seconds, and refuses
@@ -19,7 +20,10 @@ import re
 import subprocess
 import tempfile
 
-URL = "https://api.coinbase.com/v2/exchange-rates?currency=BTC"
+URLS = {
+    "coinbase": "https://api.coinbase.com/v2/exchange-rates?currency=BTC",
+    "bitpay": "https://bitpay.com/rates/BTC",
+}
 CODES = "USD EUR CAD JPY GBP CHF AUD CNY HKD SGD INR KRW BRL MXN ARS TRY ZAR NGN AED LBP".split()
 
 
@@ -27,10 +31,10 @@ class Refused(Exception):
     pass
 
 
-def assess(raw, cap):
+def assess(raw, cap, provider="coinbase"):
     if len(raw) > cap:
         raise Refused(f"CAP_EXCEEDED: {len(raw)} bytes > {cap}")
-    alarm = cap * 7 // 8
+    alarm = cap * 7 // 8 if provider == "coinbase" else cap * 3 // 4
     if len(raw) >= alarm:
         raise Refused(f"HEADROOM_LOW: {len(raw)} bytes >= alarm {alarm} (cap {cap})")
     try:
@@ -44,31 +48,50 @@ def assess(raw, cap):
         def no_constant(_):
             raise ValueError("non-JSON constant")
         doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
-                         parse_constant=no_constant)
+                         parse_constant=no_constant, parse_float=decimal.Decimal)
         data = doc["data"]
-        if data["currency"] != "BTC" or not isinstance(data["rates"], dict):
-            raise ValueError("wrong denomination/rates type")
-        rates = data["rates"]
+        if provider == "coinbase":
+            if data["currency"] != "BTC" or not isinstance(data["rates"], dict):
+                raise ValueError("wrong denomination/rates type")
+            rates = data["rates"]
+        else:
+            if not isinstance(data, list):
+                raise ValueError("not a rates array")
+            rates = {}
+            for entry in data:
+                code = entry["code"]
+                if not isinstance(code, str):
+                    raise ValueError("not a code")
+                if code not in CODES and code != "BTC":
+                    continue
+                if code in rates:
+                    raise ValueError("duplicate required code")
+                rates[code] = entry["rate"]
+            if isinstance(rates["BTC"], bool) or not isinstance(rates["BTC"], (int, decimal.Decimal)) or rates["BTC"] != 1:
+                raise ValueError("not numeric BTC=1")
         for code in CODES:
-            text = rates[code]
-            if not isinstance(text, str) or not re.fullmatch(
-                    r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", text):
-                raise ValueError("not a string number")
-            value = decimal.Decimal(text)
+            rate = rates[code]
+            if provider == "coinbase":
+                if not isinstance(rate, str) or not re.fullmatch(
+                        r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", rate):
+                    raise ValueError("not a string number")
+            elif isinstance(rate, bool) or not isinstance(rate, (int, decimal.Decimal)):
+                raise ValueError("not a JSON number")
+            value = decimal.Decimal(rate)
             if not value.is_finite() or not 0 < value < decimal.Decimal("1e12"):
                 raise ValueError("unusable required rate")
     except (ValueError, KeyError, TypeError, decimal.InvalidOperation):
-        raise Refused("BODY_INVALID: expected a whole BTC-rates answer with all20 usable string rates") from None
+        raise Refused(f"BODY_INVALID: expected a whole {provider} BTC-rates answer with all20 usable rates") from None
     return f"OK: bytes={len(raw)} rates={len(rates)} required=20 alarm={alarm} cap={cap}"
 
 
-def fetch(cap):
+def fetch(cap, provider="coinbase"):
     with tempfile.TemporaryDirectory(prefix="bwatch-rates-") as d:
         body = Path(d) / "rates.json"
         command = ["curl", "--silent", "--show-error", "--proto", "=https",
                    "--connect-timeout", "5", "--max-time", "20",
                    "--max-filesize", str(cap), "--header", "Accept-Encoding: identity",
-                   "--output", str(body), "--write-out", "%{http_code}", URL]
+                   "--output", str(body), "--write-out", "%{http_code}", URLS[provider]]
         try:
             r = subprocess.run(command, capture_output=True, timeout=22, check=False)
         except (OSError, subprocess.TimeoutExpired):
@@ -87,18 +110,21 @@ def fetch(cap):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fixture", type=Path, help="OFFLINE fixture; never a live check")
+    p.add_argument("--provider", choices=tuple(URLS), default="coinbase")
     args = p.parse_args()
-    header = Path(__file__).parent.parent / "BitcoinChronograph" / "price_input.h"
-    cap = int(re.search(r"^#define PX_RATES_MAX_BYTES\s+(\d+)", header.read_text(), re.M)[1])
+    name, macro = (("price_input.h", "PX_RATES_MAX_BYTES") if args.provider == "coinbase"
+                   else ("price_snapshot.h", "PX_BITPAY_MAX_BYTES"))
+    header = Path(__file__).parent.parent / "BitcoinChronograph" / name
+    cap = int(re.search(r"^#define " + macro + r"\s+(\d+)", header.read_text(), re.M)[1])
     try:
         if args.fixture:
             with args.fixture.open("rb") as f:
                 raw = f.read(cap + 1)
             prefix = "OFFLINE fixture: "
         else:
-            raw = fetch(cap)
-            prefix = "LIVE Coinbase: "
-        print(prefix + assess(raw, cap))
+            raw = fetch(cap, args.provider)
+            prefix = "LIVE " + args.provider + ": "
+        print(prefix + assess(raw, cap, args.provider))
         return 0
     except (Refused, OSError) as exc:
         print(f"rates_live_check: {exc}")

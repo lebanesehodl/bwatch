@@ -61,4 +61,28 @@ def returned(command, **kwargs):
     return subprocess.CompletedProcess(command,0,b"200",b"")
 with patch.object(subprocess,"run",side_effect=returned):
     check(live.assess(live.fetch(cap),cap).startswith("OK:"), "fetch and assess success")
+def bitpay(size=11000):
+    entries=[{"code":"BTC","rate":1}]+[{"code":c,"rate":100000.0} for c in live.CODES]
+    # Unrelated large-denomination numbers are not subject to fiat bounds.
+    entries.append({"code":"OOKI","rate":2600000000000000})
+    raw=json.dumps({"data":entries}).encode()
+    return raw+b" "*(size-len(raw))
+
+check(live.assess(bitpay(),16384,"bitpay").startswith("OK:"),"BitPay measured-size response")
+check(live.assess(bitpay(12287),16384,"bitpay").startswith("OK:"),"BitPay under 12 KiB alarm")
+for size in (12288,16384):
+    refuse(lambda:live.assess(bitpay(size),16384,"bitpay"),"HEADROOM_LOW:")
+refuse(lambda:live.assess(bitpay(16385),16384,"bitpay"),"CAP_EXCEEDED:")
+for source,target in ((b'"BTC", "rate": 1',b'"BTC", "rate": 2'),
+                      (b'"BTC", "rate": 1',b'"BTC", "rate": "1"'),
+                      (b'"BTC", "rate": 1',b'"BTC", "rate": true'),
+                      (b'"USD", "rate": 100000.0',b'"USD", "rate": "100000.0"'),
+                      (b'"USD", "rate": 100000.0',b'"USD", "rate": 0'),
+                      (b'"USD", "rate": 100000.0',b'"USD", "rate": 1000000000000'),
+                      (b'"USD"',b'"ZZZ"'),(b'"EUR"',b'"USD"')):
+    body=bitpay();check(source in body,"BitPay mutation hook")
+    refuse(lambda:live.assess(body.replace(source,target),16384,"bitpay"),"BODY_INVALID:")
+refuse(lambda:live.assess(padded(1000),16384,"bitpay"),"BODY_INVALID:")
+with patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],63,b"200",b"")):
+    refuse(lambda:live.fetch(16384,"bitpay"),"CAP_EXCEEDED:")
 print(f"rates_live_check_test: {checks} checks passed (offline)")

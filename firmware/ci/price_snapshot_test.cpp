@@ -47,7 +47,7 @@ static std::string bitpay(int omit = -1, int bad = -1, const char *value = nullp
     if (i == duplicate) b += "," + row;
   }
   // Deliberately outside pxUsable, but not a currency the watch requests.
-  return b + ",{\"code\":\"SHIB\",\"rate\":10000000000001},"
+  return b + ",{\"code\":\"OOKI\",\"rate\":2600000000000000},"
              "{\"code\":\"USDC_arb\",\"rate\":100000,\"name\":\"Crème\"}]}";
 }
 static std::string replaceOne(std::string s, const std::string &from, const std::string &to) {
@@ -72,7 +72,10 @@ static void accepted(Parser parse, const std::string &body, const std::string &l
 int main() {
   const std::string cb = coinbase(), bp = bitpay();
   accepted(pxParseCoinbaseSnapshot, cb, "Coinbase all20, no BTC rates key needed");
-  accepted(pxParseBitpaySnapshot, bp, "BitPay all20, self BTC=1, unrelated SHIB > 1e12");
+  accepted(pxParseBitpaySnapshot, bp, "BitPay all20, self BTC=1, unrelated rate > 1e12");
+  accepted(pxParseCoinbaseSnapshot, replaceOne(cb,"\"USD\":\"100000\"",
+           "\"USD\":\"100000\",\"OOKI\":\"2600000000000000.123456789012345678\""),
+           "Coinbase ignores an unrelated >1e12, >31-character rate string");
   accepted(pxParseCoinbaseSnapshot, " \r\n\t" + cb + " \n", "Coinbase whitespace");
   accepted(pxParseBitpaySnapshot, " \r\n\t" + bp + " \n", "BitPay whitespace");
   accepted(pxParseBitpaySnapshot, bitpay(-1,-1,nullptr,-1,"1e0"), "numeric self-rate exponent");

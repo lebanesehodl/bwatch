@@ -2,7 +2,8 @@
 // All 20 fixture prices below were reported by Firmware from the public
 // endpoint on 2026-12-19 ~14:56Z; other asset codes are synthetic. At ~22 KB
 // this reproduces the size of the real response that the old 16 KiB cap
-// refused. Padding is at most one synthetic row, not 20 KB of whitespace.
+// refused. Most rows are synthetic; only the trailing whitespace padding
+// is limited to less than one row, rather than 20 KB of whitespace.
 #pragma once
 #include <cstdio>
 #include <cstring>
