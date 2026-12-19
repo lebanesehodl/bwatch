@@ -76,6 +76,24 @@ stale = extract("  long staleMinutes() {", "\n  // the timechain keeps ticking")
 full = extract("      if (!dockNetDown &&\n          (forceFetch || wakeMin - lastFetchMin >= FETCH_EVERY_MIN)",
                "\n      if (checkAlarms())")
 tag = extract("    char tag[10];", "\n    display.setCursor(188 - (int)strlen(tag) * 6, 3);")
+fi = "\n".join([extract("  static float fiChg(float now, float base) {", "\n  static float fiInBtc("),
+                extract("  static float fiInBtc(float usd, float btcUsd) {", "\n  // a 10-year bond"),
+                extract("  static void fiPct(char *o, size_t n, float v, bool sign) {", "\n  }\n") + "\n  }"])
+mk = code[code.index("  void drawFiatMarkets() {"):]
+mk = mk[:mk.index("\n  }\n")]
+bk = code[code.index("  void drawFiatBasket() {"):]
+bk = bk[:bk.index("\n  }\n")]
+st = code[code.index("  void fiStairs("):]
+st = st[:st.index("\n  }\n")]
+fb = code[code.index("  void fiBox("):]
+fb = fb[:fb.index("\n  }\n")]
+static(mk.count("if (btc > 0) snprintf(val") == 3 and "if (btc > 0) {" in bk,
+       "source: MKT and BSK print their BTC/SAT box values only with a price")
+static("if (val[0]) printCellValue" in fb, "source: an empty box value prints nothing")
+static("v[4] = btc > 0 ? fiBsk[i] / btc : 0;" in bk and "if (v[k] <= 0) continue;" in st,
+       "source: BSK's stairs skip today's bar without a price")
+static(re.search(r"bp\[3\] = \{fiChg\(btc,", mk) is not None and "fiPct(c, 10, b[k], true);" in mk,
+       "source: MKT's BEAT and IN BTC rows come from fiChg(btc, ...), -- when it is NAN")
 
 cpp = r'''
 #include <cstdio>
@@ -97,6 +115,10 @@ int dispMode = M_PRICE, tempMode = TEMP_OK, chargeNow = 0;
 long blockHeight = 0;
 float fxRate[NUM_CUR] = {};
 int chargeState() { return chargeNow; }
+#include <cmath>
+using std::isnan;                                  // the sketch's math, as Arduino gives it
+''' + fi + r'''
+
 long staleAfter() { return 20; }
 void fiatTag(char *t, size_t) { strcpy(t, "FIAT"); }
 // scripted: what this minute's requests do
@@ -237,13 +259,13 @@ int main() {
     {"PRC, no price, chain data", M_PRICE, false, 900000, 1995, 0, "NO PRICE"},
     {"SAT, no price, chain data", M_SATS, false, 900000, 1995, 0, "NO PRICE"},
     {"CAP, nothing fetched", M_MCAP, false, 0, 0, 0, "NO DATA"},
-    {"FEE, no price, live tip: the tip's age", M_FEES, false, 900000, 1995, 0, "LIVE"},
-    {"WAL, no price, tip 30 min old", M_WALT, false, 900000, 1970, 0, "OLD 30M"},
-    {"FEE, nothing fetched", M_FEES, false, 0, 0, 0, "NO DATA"},
-    {"WAL, a price but no height", M_WALT, true, 0, 0, 1995, "NO DATA"},
-    {"FEE, tip fresh, price 90 min old: the older", M_FEES, true, 900000, 1999, 1910, "OLD 1H"},
-    {"WAL, price fresh, tip 2 h old: the older", M_WALT, true, 900000, 1880, 1995, "OLD 2H"},
-    {"FEE, both fresh: LIVE (a failed fee request cannot show: pinned limit)", M_FEES, true, 900000, 1999, 1999, "LIVE"},
+    {"FEE, price and tip fresh: blank, no age claim", M_FEES, true, 900000, 1999, 1999, ""},
+    {"FEE, no price, live tip: blank", M_FEES, false, 900000, 1995, 0, ""},
+    {"FEE, nothing fetched: blank (never NO DATA/NO PRICE)", M_FEES, false, 0, 0, 0, ""},
+    {"FEE, both 2 h old: blank (no clock measures fees)", M_FEES, true, 900000, 1880, 1880, ""},
+    {"WAL, price and tip fresh: blank", M_WALT, true, 900000, 1999, 1999, ""},
+    {"WAL, no price, no height: blank", M_WALT, false, 0, 0, 0, ""},
+    {"WAL, price but no height: blank", M_WALT, true, 0, 0, 1995, ""},
     {"MKT, no price: its own reading's tag first", M_FMKT, false, 900000, 1995, 0, "FIAT"},
     {"BSK, nothing fetched: its own tag", M_FBSK, false, 0, 0, 0, "FIAT"},
     {"PRC, a fresh price", M_PRICE, true, 900000, 1995, 1995, "LIVE"},
@@ -266,6 +288,36 @@ int main() {
   fetchPending = false; captivePortal = true; check(!strcmp(tagNow(), "PRTL"), "tag: PRTL still outranks it");
   captivePortal = false; tempMode = TEMP_HOT; check(!strcmp(tagNow(), "HOT"), "tag: HOT still outranks it");
   tempMode = TEMP_OK;
+  // FEE and WAL: blank, but every higher tag still shows there
+  for (int m : {M_FEES, M_WALT}) {
+    dispMode = m; haveData = true; blockHeight = 900000; lastHeightWake = wakeMin; lastFetchMin = wakeMin;
+    const char *nm = m == M_FEES ? "FEE" : "WAL";
+    char l[80];
+    inDocked = true; snprintf(l, sizeof l, "tag: %s docked: DOCK", nm); check(!strcmp(tagNow(), "DOCK"), l);
+    dockNetDown = true; snprintf(l, sizeof l, "tag: %s docked, Wi-Fi down: DK-", nm); check(!strcmp(tagNow(), "DK-"), l);
+    dockNetDown = false; inDocked = false;
+    chargeNow = CS_CHARGING; snprintf(l, sizeof l, "tag: %s charging: the charge tag", nm);
+    check(!strcmp(tagNow(), chargeTag(CS_CHARGING)), l); chargeNow = 0;
+    travelActive = true; snprintf(l, sizeof l, "tag: %s travelling: TRVL", nm); check(!strcmp(tagNow(), "TRVL"), l);
+    travelActive = false; fetchPending = true; snprintf(l, sizeof l, "tag: %s fetching: %s", nm, m == M_WALT ? "SCAN" : "FTCH");
+    check(!strcmp(tagNow(), m == M_WALT ? "SCAN" : "FTCH"), l); fetchPending = false;
+    captivePortal = true; snprintf(l, sizeof l, "tag: %s behind a login page: PRTL", nm); check(!strcmp(tagNow(), "PRTL"), l);
+    captivePortal = false; tempMode = TEMP_HOT; snprintf(l, sizeof l, "tag: %s HOT", nm); check(!strcmp(tagNow(), "HOT"), l);
+    tempMode = TEMP_COLD; snprintf(l, sizeof l, "tag: %s cold: blank too (COLD only ever stood in for LIVE)", nm);
+    check(!strcmp(tagNow(), ""), l); tempMode = TEMP_OK;
+    walletScanArmed = true; snprintf(l, sizeof l, "tag: %s scan armed: SCAN", nm); check(!strcmp(tagNow(), "SCAN"), l);
+    walletScanArmed = false;
+  }
+
+  // ---- MKT and BSK without a price: their BTC comparisons print no number ----
+  {
+    float noBtc = fiChg(0, 50000);                 // fiBtcUsd() is 0 with no price
+    char c[10];
+    fiPct(c, sizeof c, fiInBtc(fiChg(5000, 4000), noBtc), true);
+    check(std::isnan(noBtc) && !strcmp(c, "--"), "MKT/BSK, no price: the IN BTC row says --");
+    fiPct(c, sizeof c, fiInBtc(fiChg(5000, 4000), fiChg(98000, 50000)), true);
+    check(strcmp(c, "--") != 0, "MKT/BSK, a price: the IN BTC row has a number");
+  }
 
   std::printf("price_dock_test: %d checks, %d failed\n", checks, fails);
   return fails ? 1 : 0;

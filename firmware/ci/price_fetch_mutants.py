@@ -2,18 +2,19 @@
 """Deliberate defects in the price fallback, each of which a test must catch.
 
 Each mutant changes one thing in a copy of the sketch folder, then runs
-price_fetch_test.cpp, price_path_test.py and price_dock_test.py against
-the copy. A mutant counts as killed only if a test that COMPILED fails;
+price_fetch_test.cpp, price_path_test.py, price_dock_test.py and
+price_radio_test.py (with the pinned core's WiFiClientSecure sources)
+against the copy. A mutant counts as killed only if a test that COMPILED fails;
 a mutant that does not compile is reported and not counted.
 
-usage: price_fetch_mutants.py <sketch dir> <ArduinoJson/src> <ci dir> <work dir>
+usage: price_fetch_mutants.py <sketch dir> <ArduinoJson/src> <ci dir> <work dir> <WiFiClientSecure/src>
 """
 import os
 import shutil
 import subprocess
 import sys
 
-sketch, aj, ci, work = sys.argv[1:5]
+sketch, aj, ci, work, core = sys.argv[1:6]
 cxx = os.environ.get("CXX", "c++")
 H, INO = "price_fetch.h", "BitcoinChronograph.ino"
 MUTANTS = [
@@ -52,21 +53,27 @@ MUTANTS = [
      "    if (inDocked && dockPriceMin > at) at = dockPriceMin;", "    if (dockPriceMin > at) at = dockPriceMin;"),
     ("the exit keeps dockPriceMin", INO,
      "    inDocked = false;\n    dockPriceMin = 0;               // the price's age", "    inDocked = false;\n    //                              the price's age"),
-    ("height and chain faces say NO PRICE too", INO,
-     "    else if (!haveData && !heightFace && !chainFace)", "    else if (!haveData)"),
-    ("FEE and WAL on the tip's age alone", INO,
-     "        if (haveData && staleMinutes() > e) e = staleMinutes();\n", ""),
-    ("FEE and WAL on the price's age alone", INO,
-     "        e = heightStaleMinutes();\n        if (haveData && staleMinutes() > e) e = staleMinutes();",
-     "        e = staleMinutes();"),
+    ("height faces say NO PRICE too", INO,
+     "    else if (!haveData && !heightFace)", "    else if (!haveData)"),
+    ("FEE and WAL back on the price's age", INO,
+     "    else if (chainFace) tag[0] = 0;", "    else if (chainFace && false) tag[0] = 0;"),
+    ("WAL blank but FEE on an age", INO,
+     "    const bool chainFace = dispMode == M_FEES || dispMode == M_WALT;",
+     "    const bool chainFace = dispMode == M_WALT;"),
+    ("FEE/WAL blank even over DOCK", INO,
+     "    else if (inDocked) strcpy(tag, dockNetDown ? \"DK-\" : \"DOCK\");",
+     "    else if (chainFace) tag[0] = 0;\n    else if (inDocked) strcpy(tag, dockNetDown ? \"DK-\" : \"DOCK\");"),
+    ("the request write unbounded again (a5d1a86)", INO,
+     "          else if ((c.writeWithin(PX_ATTEMPT_MS - used), c.print(req)) != (size_t)rn)",
+     "          else if (c.print(req) != (size_t)rn)"),
     ("NO PRICE outranks MKT and BSK's own tag", INO,
-     "    else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));\n    // No price yet",
-     "    else if (!haveData && (dispMode == M_FMKT || dispMode == M_FBSK)) strcpy(tag, \"NO PRICE\");\n    else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));\n    // No price yet"),
+     "    else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));\n    else if (chainFace)",
+     "    else if (!haveData && (dispMode == M_FMKT || dispMode == M_FBSK)) strcpy(tag, \"NO PRICE\");\n    else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));\n    else if (chainFace)"),
     ("SUP and HLV on the price's age", INO,
      "    const bool heightFace = dispMode == M_HGHT || dispMode == M_MEMP ||\n                            dispMode == M_SUPL || dispMode == M_HALV;",
      "    const bool heightFace = dispMode == M_HGHT || dispMode == M_MEMP;"),
     ("a height face with no height reads its age", INO,
-     "    else if ((heightFace || chainFace) && blockHeight <= 0) strcpy(tag, \"NO DATA\");",
+     "    else if (heightFace && blockHeight <= 0) strcpy(tag, \"NO DATA\");",
      "    else if (!haveData && blockHeight <= 0) strcpy(tag, \"NO DATA\");"),
     ("NO PRICE even with no chain data", INO, "blockHeight > 0 ? \"NO PRICE\" : \"NO DATA\"", "\"NO PRICE\""),
     ("NO PRICE outranks DOCK", INO,
@@ -106,7 +113,8 @@ for i, (label, f, a, b) in enumerate(MUTANTS):
         compiled.append(False)
     rc2, out2 = run([sys.executable, os.path.join(ci, "price_path_test.py"), ino, aj, sk, os.path.join(d, "ppt")])
     rc3, out3 = run([sys.executable, os.path.join(ci, "price_dock_test.py"), ino, sk, os.path.join(d, "pdt")])
-    for rc, out in ((rc2, out2), (rc3, out3)):
+    rc4, out4 = run([sys.executable, os.path.join(ci, "price_radio_test.py"), ino, sk, aj, core, os.path.join(d, "prt")])
+    for rc, out in ((rc2, out2), (rc3, out3), (rc4, out4)):
         if "CalledProcessError" in out and "FAIL source" not in out:
             compiled.append(False)
         else:
@@ -114,6 +122,9 @@ for i, (label, f, a, b) in enumerate(MUTANTS):
     if any(results):
         killed += 1
         print("KILLED %s" % label)
+    elif not all(compiled[1:]):                    # an .ino test did not build: proves nothing
+        notcompiled += 1
+        print("NO-COMPILE %s" % label)
     elif not any(compiled):
         notcompiled += 1
         print("NO-COMPILE %s" % label)

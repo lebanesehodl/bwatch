@@ -79,7 +79,7 @@ static(not re.search(r"\b(lastFetchMin|failCount|nextTryWake)\s*=(?!=)", dock),
        "source: the dock's poll writes none of the full fetch's schedule")
 
 funcs = "\n".join([
-    extract("  struct PxRadio {", "\n  // BTC in every currency we speak"),
+    extract("  struct PxTls", "\n  // BTC in every currency we speak"),
     extract("  int fetchPrice(float *usdNow) {", "\n  // ONE call prices BTC"),
     extract("  bool fetchCandles(WiFiClientSecure &client)", "\n  // ---------------- data ----------------"),
     extract("  void priceObserved(float usd, bool sameSource)", "\n  // Unix time now,"),
@@ -108,7 +108,11 @@ static void delay(int d) { ms += (uint32_t)d; }
 struct IPAddress {};
 struct WiFiStub { bool hostByName(const char *, IPAddress &) { return true; } } WiFi;
 struct EspStub { unsigned getFreeHeap() { return 150000; } unsigned getMaxAllocHeap() { return 90000; } } ESP;
+struct sslclient_context { unsigned long socket_timeout = 0; };
 struct WiFiClientSecure {
+ protected:
+  sslclient_context ctx, *sslclient = &ctx;  // the core's: PxTls bounds the write by it
+ public:
   std::string bytes; size_t at = 0;
   void setInsecure() {}
   void setHandshakeTimeout(unsigned long) {}

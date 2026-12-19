@@ -1376,9 +1376,17 @@ public:
   // closed before the next. DNS first (timed; the core cannot cut it short),
   // then what is left of PX_ATTEMPT_MS split between the TCP connect and the
   // handshake (pxSplitBudget: whole seconds, rounded down, so the two never
-  // exceed it), then the request and the whole answer within whatever is
-  // left, at most the provider's cap (wxReadAll). The buffer is taken per
+  // exceed it), then the request write and the whole answer each within
+  // whatever is left, at most the provider's cap (wxReadAll). The buffer is taken per
   // attempt and given back; none: a failed attempt, never a smaller read.
+  // The core's request write retries until the client's socket_timeout,
+  // which connect() set to the TCP share (ssl_client.cpp:88, :367-388), not
+  // to what is left: a slow connect then a stalled write ran 11.9 s of the
+  // 8 s budget (Bitcoin's fault injection at a5d1a86). setTimeout() does not
+  // reach that field (WiFiClientSecure.cpp:378-390); this does.
+  struct PxTls : WiFiClientSecure {
+    void writeWithin(uint32_t ms) { if (sslclient) sslclient->socket_timeout = ms ? ms : 1; }
+  };
   struct PxRadio {
     void *alloc(size_t n) {
       Serial.printf("[px] heap free %u, largest %u, want %u\n", (unsigned)ESP.getFreeHeap(),
@@ -1391,7 +1399,7 @@ public:
       int phase = PXF_OK;
       IPAddress ip;
       int32_t tcpMs = 0; unsigned long hsS = 0;
-      WiFiClientSecure c;
+      PxTls c;
       c.setInsecure();     // as every request here; the TLS work is separate
       uint32_t dns = 0;
       if (!WiFi.hostByName(pxHost(p), ip)) phase = PXF_DNS;
@@ -1410,7 +1418,8 @@ public:
           uint32_t used = millis() - t0;
           if (rn <= 0 || rn >= (int)sizeof req) phase = PXF_SEND;
           else if (used >= PX_ATTEMPT_MS) phase = PXF_DEADLINE;
-          else if (c.print(req) != (size_t)rn) phase = PXF_SEND;
+          else if ((c.writeWithin(PX_ATTEMPT_MS - used), c.print(req)) != (size_t)rn)
+            phase = PXF_SEND;        // the write, too, only within what is left
           else {
             used = millis() - t0;
             int r = used >= PX_ATTEMPT_MS ? WXR_TIMEOUT
@@ -9011,12 +9020,11 @@ public:
     char tag[10];
     // HGT, MEM, SUP, HLV show heights (estHeight) and the mempool, no price:
     // their tag is the height's age, never the price's (Voice, Bitcoin).
-    // FEE (fees) and WAL (the balance) are no price either, but have no clock
-    // of their own the watch keeps: their tag is the OLDER of the real ones,
-    // the tip's and, once there is a price, the price's. It can fall behind
-    // their data, never ahead of the tip or the price. A fee request that
-    // fails while the tip and the price answer still reads LIVE on FEE: no
-    // stamp says otherwise (a documented limit, Voice, Dec 19).
+    // FEE (fees) and WAL (the balance) are no price either, and the watch
+    // keeps no clock for those feeds: the tip's and the price's can both
+    // renew while a fee request or a scan fails. So no age claim at all: the
+    // freshness slot is blank, under every higher tag (Voice, Lead, Dec 19).
+    // They showed the price's age before, which never measured them.
     const bool heightFace = dispMode == M_HGHT || dispMode == M_MEMP ||
                             dispMode == M_SUPL || dispMode == M_HALV;
     const bool chainFace = dispMode == M_FEES || dispMode == M_WALT;
@@ -9042,22 +9050,19 @@ public:
     // MKT and BSK: their own reading's tag (its date, 15M DLY, NO DATA),
     // price or none; their BTC comparisons print -- or nothing without one
     else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));
+    else if (chainFace) tag[0] = 0;                    // no age claim (above)
     // No price yet (haveData is the price's flag, nothing else's): NO PRICE
     // when chain data came, NO DATA when nothing has, on the faces whose
     // number is a price (Voice's words, pending its final copy). Was DEMO,
-    // the demo wallet's word too. A height or chain face never says NO PRICE;
-    // with no height at all it has no data.
-    else if (!haveData && !heightFace && !chainFace)
+    // the demo wallet's word too. A height face never says NO PRICE; with no
+    // height at all it has no data.
+    else if (!haveData && !heightFace)
       strcpy(tag, blockHeight > 0 ? "NO PRICE" : "NO DATA");
-    else if ((heightFace || chainFace) && blockHeight <= 0) strcpy(tag, "NO DATA");
+    else if (heightFace && blockHeight <= 0) strcpy(tag, "NO DATA");
     else {
       // the fetch cadence is 15 min, so 20 means a cycle was actually
       // missed. an hour of "LIVE" would cover three failures in a row.
       long e = heightFace ? heightStaleMinutes() : staleMinutes();
-      if (chainFace) {
-        e = heightStaleMinutes();
-        if (haveData && staleMinutes() > e) e = staleMinutes();
-      }
       // COLD (fulls only, fetches wait) stands in for LIVE only: a cold
       // watch's numbers age fastest, so OLD and DEMO must still win
       if (e < staleAfter()) strcpy(tag, tempMode == TEMP_COLD ? "COLD" : "LIVE");
