@@ -87,11 +87,45 @@ done
 "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
   "$here/price_input_test.cpp" -o "$tmp/price_input_test"
 "$tmp/price_input_test"
-# The sketch's own price path (readRates, fetchCandles, priceObserved, taken
-# out of the .ino unchanged) in the periodic fetch's and the dock's real
-# order: one observation publishes PRC's 24H pair and judges the alerts.
+# Complete Coinbase/BitPay rate snapshots: all currencies from one answer,
+# no partial publication or cached-success path, and strict provider types.
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
+  "$here/price_snapshot_test.cpp" -o "$tmp/price_snapshot_test"
+"$tmp/price_snapshot_test"
+# Provider ordering, complete HTTP framing, separate body ceilings and
+# atomic failure/recovery through the same bounded fetch helper as the watch.
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
+  "$here/price_fetch_test.cpp" -o "$tmp/price_fetch_test"
+"$tmp/price_fetch_test"
+# The sketch's own price path (PxRadio, fetchPrice, fetchCandles,
+# priceObserved and dockPricePoll), extracted unchanged. A BitPay price
+# never publishes a 24H pair from Coinbase candles.
 CXX="$cxx" python3 "$here/price_path_test.py" "$sketch/BitcoinChronograph.ino" \
   "$libs/ArduinoJson/src" "$sketch" "$tmp/price_path"
+# The dock's local price-age clock must not move either full-feed scheduler.
+CXX="$cxx" python3 "$here/price_dock_test.py" "$sketch/BitcoinChronograph.ino" \
+  "$sketch" "$tmp/price_dock"
+# Include the pinned core's actual write retry loop: a slow connect must not
+# leave the request write with its original, longer socket timeout.
+CXX="$cxx" python3 "$here/price_radio_test.py" "$sketch/BitcoinChronograph.ino" \
+  "$sketch" "$libs/ArduinoJson/src" \
+  "$ARDUINO_DIRECTORIES_DATA/packages/esp32/hardware/esp32/$CORE_VERSION/libraries/WiFiClientSecure/src" \
+  "$tmp/price_radio"
+# Send the watch's exact request bytes, then check the live response with its
+# own framing and snapshot parser. This complements (not duplicates) the
+# workflow's body-size/headroom alarms. Network failure must fail CI,
+# not become a passing skip; local skips are explicitly labelled by the script.
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
+  "$here/px_live_probe.cpp" -o "$tmp/px_live_probe"
+# Identical fixtures through the real framing/parser and the live schema
+# alarm, including Coinbase-only 64-character strings and unchanged raw31.
+python3 "$here/price_schema_parity_test.py" --probe "$tmp/px_live_probe"
+# Offline command stubs supply their own required/optional cases. Do not let
+# a caller's live requirement change those fixtures; the real probe below
+# still receives that requirement (always enabled in GitHub Actions).
+PX_PROBE="$tmp/px_live_probe" PX_LIVE_REQUIRED= "$here/px_live_check_test.sh"
+PX_PROBE="$tmp/px_live_probe" PX_LIVE_REQUIRED="${PX_LIVE_REQUIRED:-${GITHUB_ACTIONS:+1}}" \
+  "$here/px_live_check.sh"
 
 # And JOE's steps (steps_today.h): a fake BMA423 read through the pinned
 # driver, then the day arithmetic. The driver goes in as C here, as it does

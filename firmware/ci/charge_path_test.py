@@ -218,6 +218,7 @@ static uint32_t wakeMin;
 static bool travelActive = false;
 struct W {
   bool inDocked = false;
+  uint32_t dockPriceMin = 0;        // the sketch's member: the dock's light price stamp
   bool battEstimated = false;
   // the buttons and the dock (stubs round the sketch's own methods)
   bool dockAsked = false, forceFetch = false, fetchPending = false, heldLong = false;

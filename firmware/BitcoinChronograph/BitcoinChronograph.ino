@@ -45,6 +45,7 @@
 #include "price_alarm.h"        // the price alerts: TARGET, 24H, STEP
 #include "event_queue.h"        // the event queue's kinds and bookkeeping
 #include "price_input.h"        // the Coinbase answers, checked whole
+#include "price_fetch.h"        // one price: Coinbase, else BitPay, bounded
 #include "rest_guard.h"         // out of charge: when the watch stops
 #include "charge_state.h"       // what the charger is doing, from its pin
 #include "qrcodegen_local.h"    // ricmoo/QRCode, vendored into the sketch
@@ -1204,7 +1205,7 @@ public:
 
   // The price alerts (TARGET, 24H, STEP: price_alarm.h), from the periodic
   // fetch and the dock's own price poll. usd is the USD price the answer that
-  // just came in carried (readRates' usdNow), or 0. Never a rate kept from an
+  // just came in carried (fetchPrice's usdNow), or 0. Never a rate kept from an
   // older answer: the step buzz used to run after a failed fetch, on whatever
   // RTC memory still held. Never the display currency either (btcPrice is
   // fxRate[curIdx]): USD always, so switching to yen cannot look like a move.
@@ -1216,10 +1217,17 @@ public:
   // (a separate refresh24h() once ran earlier in fetchAll, for an earlier
   // time, and left PRC beside a close it had not used).
   // No close: PRC says --, 24H waits, TARGET and STEP still judge the price.
-  void priceObserved(float usd) {
+  // sameSource: the price came from Coinbase, whose candles the closes are.
+  // A BitPay price is a different quote (about 1% apart on Dec 19, 2026), so
+  // against a Coinbase close it would be a 24H move nobody made: it publishes
+  // no pair at all (PRC --, 24H waits) and 24H is chosen again from the
+  // closes at the next Coinbase price. TARGET and STEP still judge it (Lead).
+  void priceObserved(float usd, bool sameSource) {
     if (!pxUsable(usd)) return;
     uint32_t now = rtcUtcNow();                  // the one time for this price
-    Px24Pair pair = px24Pair(&dayRefs, usd, now, px24DayOk(true, candleWake, wakeMin));
+    Px24Pair pair = { 0, 0, false };             // no close, as above
+    if (sameSource)
+      pair = px24Pair(&dayRefs, usd, now, px24DayOk(true, candleWake, wakeMin));
     dayAgoUsd    = pair.day;                     // published together: PRC,
     dayAgoFull   = pair.ok;                      // the screens and the alert
     btcChange24h = pair.pct;                     // all show this one pair
@@ -1364,45 +1372,138 @@ public:
       btcMcapB = btcPrice * supplyBTC(blockHeight) / 1e9;
   }
 
-  // ONE call prices BTC in every currency we speak, plus gold in USD
-  // (the %% GOLD ratio is currency-invariant, so USD on both legs)
-  // Read BTC in every currency we speak out of Coinbase's exchange-rates
-  // answer. The filter names only ours: the full answer is ~170 rates.
-  // usdNow: the USD price THIS answer carried, or 0. The return value says
-  // there is a USD rate at all, which an older answer can still provide; the
-  // price alerts act only on usdNow. pxParseRates (price_input.h) takes only
-  // an answer that prices BTC, one JSON object, each rate one whole number:
-  // atof() read "94000oops" as 94000, and "currency":"USD" as BTC at $1.
-  bool readRates(HTTPClient &http, float *usdNow) {
-    *usdNow = 0;
-    // getString, NOT getStream: Coinbase answers chunked, and the
-    // raw stream includes chunk-size headers the parser chokes on
-    // (field: "price is 0 in all currencies")
-    String body = http.getString();
-    float fresh[NUM_CUR];
-    if (!pxParseRates(body.c_str(), body.length(), CUR_CODES, NUM_CUR, fresh)) {
-      Serial.println("[fx] rates refused: not a BTC price answer");
-      return false;
+  // The radio for price_fetch.h: one provider attempt, one fresh client,
+  // closed before the next. DNS first (timed; the core cannot cut it short),
+  // then what is left of PX_ATTEMPT_MS split between the TCP connect and the
+  // handshake (pxSplitBudget: whole seconds, rounded down, so the two never
+  // exceed it), then the request write and the whole answer each within
+  // whatever is left, at most the provider's cap (wxReadAll). The buffer is taken per
+  // attempt and given back; none: a failed attempt, never a smaller read.
+  // The core's request write retries until the client's socket_timeout,
+  // which connect() set to the TCP share (ssl_client.cpp:88, :367-388), not
+  // to what is left: a slow connect then a stalled write ran 11.9 s of the
+  // 8 s budget (Bitcoin's fault injection at a5d1a86). setTimeout() does not
+  // reach that field (WiFiClientSecure.cpp:378-390); this does.
+  struct PxTls : WiFiClientSecure {
+    void writeWithin(uint32_t ms) { if (sslclient) sslclient->socket_timeout = ms ? ms : 1; }
+  };
+  struct PxRadio {
+    void (*onStart)(void *ctx, int provider) = nullptr;   // the sync row, if any
+    void *ctx = nullptr;
+    void starting(int p) { if (onStart) onStart(ctx, p); }
+    // Serial only, for the bench (Lead's resource gate, Dec 19): the heap
+    // before the buffer, with the buffer and the TLS session both up, and
+    // after both attempts. "min free" is the least free heap since boot and
+    // "stack free" this task's least free stack so far, both in bytes and
+    // both cumulative (the handshake's and the parse's peaks included, not
+    // attributed to either).
+    void *alloc(size_t n) {
+      Serial.printf("[px] heap free %u, min free %u, largest %u, want %u, stack free %u\n",
+                    (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+                    (unsigned)ESP.getMaxAllocHeap(), (unsigned)n,
+                    (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+      return malloc(n);
     }
-    for (int i = 0; i < NUM_CUR; i++) if (fresh[i] > 0) fxRate[i] = fresh[i];
+    void release(void *p) { free(p); }
+    int get(int p, char *buf, size_t cap, size_t *len, PxAttempt *a) {
+      uint32_t t0 = millis();
+      int phase = PXF_OK;
+      IPAddress ip;
+      int32_t tcpMs = 0; unsigned long hsS = 0;
+      PxTls c;
+      c.setInsecure();     // as every request here; the TLS work is separate
+      uint32_t dns = 0;
+      if (!WiFi.hostByName(pxHost(p), ip)) phase = PXF_DNS;
+      else if ((dns = millis() - t0) >= PX_ATTEMPT_MS ||
+               !pxSplitBudget(PX_ATTEMPT_MS - dns, &tcpMs, &hsS)) phase = PXF_DEADLINE;
+      else {
+        c.setHandshakeTimeout(hsS);
+        // by name, for SNI; the lookup above is in lwIP's cache now
+        if (!c.connect(pxHost(p), 443, tcpMs)) {
+          char e[8];
+          a->detail = c.lastError(e, sizeof e);
+          phase = PXF_CONNECT;
+        } else {
+          Serial.printf("[px] %s tls up: heap free %u, min free %u, largest %u, stack free %u\n",
+                        pxName(p), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+                        (unsigned)ESP.getMaxAllocHeap(), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+          char req[160];
+          int rn = pxRequest(req, sizeof req, p);
+          uint32_t used = millis() - t0;
+          if (rn <= 0 || rn >= (int)sizeof req) phase = PXF_SEND;
+          else if (used >= PX_ATTEMPT_MS) phase = PXF_DEADLINE;
+          else if ((c.writeWithin(PX_ATTEMPT_MS - used), c.print(req)) != (size_t)rn)
+            phase = PXF_SEND;        // the write, too, only within what is left
+          else {
+            used = millis() - t0;
+            int r = used >= PX_ATTEMPT_MS ? WXR_TIMEOUT
+                  : wxReadAll(c, buf, cap, len, [] { return (uint32_t)millis(); },
+                              [] { delay(10); }, PX_ATTEMPT_MS - used);
+            phase = r == WXR_OK ? PXF_OK : r == WXR_TOO_BIG ? PXF_TOO_BIG : PXF_TIMEOUT;
+            if (r == WXR_TOO_BIG) *len = cap;
+          }
+        }
+      }
+      c.stop();
+      a->ms = millis() - t0;
+      if (phase != PXF_OK) a->bytes = (uint32_t)*len;
+      return phase;
+    }
+  };
+
+  // BTC in every currency we speak, from ONE answer, all twenty or nothing:
+  // Coinbase's exchange rates, else BitPay's (price_fetch.h). Nothing is
+  // kept from an older answer and nothing is half-updated: the old rule (a
+  // USD rate at all, fxRate[0] > 0) let an answer with no fresh USD stamp a
+  // cached price LIVE, and kept a cached rate for a currency the answer left
+  // out. usdNow: this answer's USD, for the price alerts, or 0. Returns the
+  // provider (PXP_COINBASE, PXP_BITPAY) or PXP_NONE, when nothing changed.
+  // onStart(ctx, provider) is told before each provider is tried.
+  int fetchPrice(float *usdNow, void (*onStart)(void *, int) = nullptr, void *ctx = nullptr) {
+    *usdNow = 0;
+    float fresh[NUM_CUR];
+    PxAttempt at[2];
+    PxRadio radio;
+    radio.onStart = onStart; radio.ctx = ctx;
+    int prov = pxFetchSnapshot(radio, CUR_CODES, NUM_CUR, fresh, at);
+    for (int k = 0; k < 2; k++) {
+      if (at[k].provider == PXP_NONE) continue;
+      Serial.printf("[px] %s %s %ld, %u bytes, %u ms\n", pxName(at[k].provider),
+                    pxPhaseName(at[k].phase), (long)at[k].detail,
+                    (unsigned)at[k].bytes, (unsigned)at[k].ms);
+    }
+    Serial.printf("[px] after: heap free %u, min free %u, largest %u, stack free %u\n",
+                  (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+                  (unsigned)ESP.getMaxAllocHeap(), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+    if (prov == PXP_NONE) return PXP_NONE;
+    for (int i = 0; i < NUM_CUR; i++) fxRate[i] = fresh[i];
     *usdNow = fresh[0];
-    return fxRate[0] > 0;
+    return prov;
   }
 
-  bool fetchRates(bool ownRadio, bool wantGold, float *usdNow) {
+  // The sync screen's price row while a provider is tried: COINBASE is put up
+  // by fetchAll before the radio; BITPAY replaces it only when the fallback is
+  // really tried. Why Coinbase failed goes to serial, never here.
+  static void pxSyncStart(void *self, int p) {
+    if (p == PXP_BITPAY)
+      static_cast<BitcoinChrono *>(self)->syncStep(SY_PRICE, pxSyncName(p), 0);
+  }
+
+  // ONE call prices BTC in every currency we speak (fetchPrice), plus gold
+  // in USD (the %% GOLD ratio is currency-invariant, so USD on both legs).
+  // *prov: who answered the price, PXP_NONE when nobody did.
+  bool fetchRates(bool ownRadio, bool wantGold, float *usdNow, int *prov) {
     *usdNow = 0;
+    *prov = PXP_NONE;
     if (ownRadio && !myConnectWiFi()) return false;
-    WiFiClientSecure client; client.setInsecure();
-    bool ok = false;
-    { HTTPClient http; http.setConnectTimeout(5000);
-      if (http.begin(client, "https://api.coinbase.com/v2/"
-                             "exchange-rates?currency=BTC")
-          && http.GET() == 200) {
-        ok = readRates(http, usdNow);
-      }
-      http.end(); }
+    *prov = fetchPrice(usdNow, syncOn ? pxSyncStart : nullptr, this);
+    bool ok = *prov != PXP_NONE;
     if (wantGold) { // gold, USD: XAU spot x ~6.95B above-ground ounces (216k
       // tonnes, drifts ~1.5%%/yr from mining — revisit the constant eventually)
+      // Its own client: the price's is closed, and BitPay's never carries it.
+      // The handshake bounded too, now that it is a connection of its own
+      // (the core's default is 120 s).
+      WiFiClientSecure client; client.setInsecure(); client.setHandshakeTimeout(4);
       HTTPClient http; http.setConnectTimeout(4000);
       if (http.begin(client, "https://api.coinbase.com/v2/prices/"
                              "XAU-USD/spot") && http.GET() == 200) {
@@ -1415,8 +1516,8 @@ public:
       http.end(); }
     applyCurrency();
     if (ownRadio && !inDocked) { WiFi.mode(WIFI_OFF); btStop(); }
-    Serial.printf("[fx] rates %s (usd %.0f, gold %.0fB)\n",
-                  ok ? "OK" : "FAIL", fxRate[0], goldMcapB);
+    Serial.printf("[fx] rates %s from %s (usd %.0f, gold %.0fB)\n",
+                  ok ? "OK" : "FAIL", pxName(*prov), fxRate[0], goldMcapB);
     return ok;
   }
 
@@ -1703,17 +1804,18 @@ public:
       candleWake = tierStamp();                    // chart + the day-ago close
     float usdNow = 0;                              // this answer's USD, for the
                                                    // price alerts (0: none came)
-    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow))
-      haveData = ok = true;                        // all six (+ gold when due)
-    if (syncOn) {
-      char t[24];
-      if (ok) { char g[20]; grouped(g, 20, (long long)(btcPrice + 0.5));
-                snprintf(t, 24, "%s %s", CUR_CODES[curIdx], g); }
-      syncStep(SY_PRICE, ok ? t : "NO ANSWER", ok ? 1 : 2);
+    int prov = PXP_NONE;                           // who gave it
+    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow, &prov))
+      haveData = ok = true;                        // all twenty (+ gold when due)
+    if (syncOn) {                     // who answered, and the price if it fits
+      char t[24], g[20] = "";
+      if (ok) grouped(g, 20, (long long)(btcPrice + 0.5));
+      pxSyncResult(t, sizeof t, prov, CUR_CODES[curIdx], g);
+      syncStep(SY_PRICE, t, ok ? 1 : 2);
       syncStep(SY_TIP, "MEMPOOL", 0);
     }
     // PRC's 24H follows the live price between chart fetches: published by
-    // priceObserved(usdNow) below, with the alerts, for one time and price
+    // priceObserved(usdNow, ...) below, with the alerts, for one time and price
 
     if (tierDue(fngWake, FNG_EVERY_MIN, all)) {
       HTTPClient http; http.setConnectTimeout(4000);
@@ -1857,7 +1959,7 @@ public:
       lastBuzzHeight = blockHeight;
       vibMotor(75, 4);                       // one short tick: new block(s)
     }
-    priceObserved(usdNow);                   // TARGET, 24H, STEP: only on a
+    priceObserved(usdNow, prov == PXP_COINBASE);   // TARGET, 24H, STEP: only on a
     return ok;                               // price that came in just now
   }
 
@@ -3089,8 +3191,13 @@ public:
   uint16_t cardBg() { return bg(); }
   uint16_t cardFg() { return fg(); }
 
+  // The price's age, for everything that shows or acts on it: the tag, AS OF,
+  // About, the rest exit. Docked, a light poll's newer price counts too
+  // (dockPriceMin); the schedulers read lastFetchMin themselves and never this.
   long staleMinutes() {
-    long e = (long)wakeMin - (long)lastFetchMin;
+    uint32_t at = lastFetchMin;
+    if (inDocked && dockPriceMin > at) at = dockPriceMin;
+    long e = (long)wakeMin - (long)at;
     return e < 0 ? 0 : e;
   }
 
@@ -4890,10 +4997,15 @@ public:
         // The comment this replaces said eight digits would not fit — true
         // before fitFont existed, but the face now steps the numerals down a
         // size instead of the number stepping down a scale.
+        // No price yet (a cold boot nobody answered): no number, as the
+        // modelled faces above and SAT already say it, not a zero.
+        if (btcPrice <= 0) { strcpy(big, "----"); break; }
         snprintf(big, 14, "%.0f", btcPrice);
         break;
       case M_SATS:  fmtSats(big, 12, btcPrice); break;
-      case M_MCAP:  fmtCap(big, 14, btcMcapB); break;
+      case M_MCAP:                        // price x supply: no price, no cap
+        if (btcMcapB <= 0) { strcpy(big, "----"); break; }
+        fmtCap(big, 14, btcMcapB); break;
       case M_FEES:  fmtFee(big, 14, fastFee); break;
       case M_SUPL: {
         // every coin issued, and every coin still to come. Both move by one
@@ -6590,6 +6702,28 @@ public:
                               // (the status row has no free pixels)
   bool inDocked   = false;   // true while the docked realtime loop runs
   bool dockNetDown = false;  // docked but WiFi has dropped
+  // The dock's light price poll's own stamp: when its last complete snapshot
+  // came, in wakeMin. NOT in RTC memory and never lastFetchMin, which also
+  // schedules the full fetch (a light price stamped there postponed it).
+  // Cleared on entry and exit; read only by staleMinutes(), while docked. After
+  // the unplug the price's age falls back to the last full fetch, which can
+  // only overstate it, until the next full fetch (Lead, Dec 19).
+  uint32_t dockPriceMin = 0;
+
+  // The dock's light price poll: a complete snapshot (fetchPrice: Coinbase,
+  // else BitPay), observed once for the alerts, and a price the watch has
+  // (haveData). Touches neither scheduler's state: lastFetchMin, failCount and
+  // nextTryWake are the full fetch's.
+  bool dockPricePoll() {
+    float usdNow;
+    int prov = fetchPrice(&usdNow);
+    if (prov == PXP_NONE) return false;
+    priceObserved(usdNow, prov == PXP_COINBASE);   // alerts and PRC's 24H, one
+    applyCurrency();                               // observation
+    haveData = true;
+    dockPriceMin = wakeMin;
+    return true;
+  }
   // How many stops each instrument's box dial has. The increment used to be
   // a flat %6 for every mode while each renderer applied its own modulo, so
   // a 5-stop dial took six presses with the first repeating.
@@ -8893,7 +9027,7 @@ public:
     display.setTextColor(fg());
     display.setFont(NULL);   // 6x8 built-in for all small text
 
-    // --- status row: clock | mode | LIVE/DEMO ---
+    // --- status row: clock | mode | LIVE/OLD/NO PRICE ---
     char clk[6];
     time_t lt = makeTime(currentTime);
     if (tzIndex > 0) {
@@ -8908,8 +9042,22 @@ public:
       const char *hdr = MODE_NAMES[dispMode];
       display.getTextBounds(hdr,0,0,&x1,&y1,&w,&h);
       display.setCursor((200-w)/2, 3); display.print(hdr); }
-    // status tag: LIVE when fresh, OLD nH when stale, DEMO when never
+    // status tag: LIVE when fresh, OLD nH when stale, NO PRICE / NO DATA when
+    // never
     char tag[10];
+    // HGT, MEM, SUP, HLV show heights (estHeight) and the mempool, no price:
+    // their tag is the height's age, never the price's (Voice, Bitcoin).
+    // FEE (fees) and WAL (the balance) are no price either, and the watch
+    // keeps no clock for those feeds: the tip's and the price's can both
+    // renew while a fee request or a scan fails. So no age claim at all: the
+    // freshness slot is blank, under every higher tag (Voice, Lead, Dec 19).
+    // They showed the price's age before, which never measured them.
+    const bool heightFace = dispMode == M_HGHT || dispMode == M_MEMP ||
+                            dispMode == M_SUPL || dispMode == M_HALV;
+    const bool chainFace = dispMode == M_FEES || dispMode == M_WALT;
+    // CAP is price x the fetched height: it needs both, and is as old as the
+    // older of the two (Lead)
+    const bool capFace = dispMode == M_MCAP;
     if (walletScanArmed) strcpy(tag, "SCAN");
     else if (captivePortal) strcpy(tag, "PRTL");  // a login page is in the way
     else if (travelActive) strcpy(tag, "TRVL");   // nothing here is now
@@ -8929,13 +9077,23 @@ public:
                                                        // CHG only while the IC
                                                        // says charging; USB
                                                        // otherwise (charge_state.h)
-    else if (!haveData) strcpy(tag, "DEMO");
+    // MKT and BSK: their own reading's tag (its date, 15M DLY, NO DATA),
+    // price or none; their BTC comparisons print -- or nothing without one
     else if (dispMode == M_FMKT || dispMode == M_FBSK) fiatTag(tag, sizeof(tag));
+    else if (chainFace) tag[0] = 0;                    // no age claim (above)
+    // No price yet (haveData is the price's flag, nothing else's): NO PRICE
+    // when chain data came, NO DATA when nothing has, on the faces whose
+    // number is a price (Voice's words, pending its final copy). Was DEMO,
+    // the demo wallet's word too. A height face never says NO PRICE; with no
+    // height at all it has no data.
+    else if (!haveData && !heightFace)
+      strcpy(tag, blockHeight > 0 ? "NO PRICE" : "NO DATA");
+    else if ((heightFace || capFace) && blockHeight <= 0) strcpy(tag, "NO DATA");
     else {
       // the fetch cadence is 15 min, so 20 means a cycle was actually
       // missed. an hour of "LIVE" would cover three failures in a row.
-      long e = (dispMode == M_HGHT || dispMode == M_MEMP) ? heightStaleMinutes()
-                                                          : staleMinutes();
+      long e = heightFace ? heightStaleMinutes() : staleMinutes();
+      if (capFace && heightStaleMinutes() > e) e = heightStaleMinutes();
       // COLD (fulls only, fetches wait) stands in for LIVE only: a cold
       // watch's numbers age fastest, so OLD and DEMO must still win
       if (e < staleAfter()) strcpy(tag, tempMode == TEMP_COLD ? "COLD" : "LIVE");
@@ -13159,7 +13317,7 @@ public:
     else {
       // unsigned: if the counters ever disagree the subtraction wraps to
       // about four billion and About reports "Data 71582788h old"
-      uint32_t age = (wakeMin >= lastFetchMin) ? wakeMin - lastFetchMin : 0;
+      uint32_t age = (uint32_t)staleMinutes();   // never negative
       if (age < 60) display.printf("Data %lum old", (unsigned long)age);
       else          display.printf("Data %luh old", (unsigned long)(age / 60));
     }
@@ -13482,6 +13640,7 @@ public:
     }
 
     inDocked = true;
+    dockPriceMin = 0;                      // this dock's light polls only
     Serial.println("[dock] enter (fast-poll transport)");
     partialRefresh();                      // show the face already drawn
     if (!myConnectWiFi()) {
@@ -13579,24 +13738,13 @@ public:
         http.end();
       }
 
-      // price: every 60 s from the lightweight prices endpoint
+      // price: every 60 s (5 min while charging), the full fetch's own price
+      // path (fetchPrice), never its schedule
       if (!dockNetDown && millis() - lastPrice > (chargeSaver ? 300000UL : 60000UL)) {
         lastPrice = millis();
-        WiFiClientSecure c; c.setInsecure();
-        HTTPClient http; http.setConnectTimeout(4000);
-        if (http.begin(c, "https://api.coinbase.com/v2/"
-                          "exchange-rates?currency=BTC")
-            && http.GET() == 200) {
-          float usdNow;
-          if (readRates(http, &usdNow)) {   // every currency refreshed
-            priceObserved(usdNow);          // alerts and PRC's 24H, one
-                                            // observation
-            applyCurrency();
-            redraw = true;
-          }
-        }
-        http.end();
+        if (dockPricePoll()) redraw = true;   // its own clients, closed
         // mempool backlog rides the same 60s cadence while docked
+        WiFiClientSecure c; c.setInsecure();
         HTTPClient h3; h3.setConnectTimeout(4000);
         if (h3.begin(c, "https://mempool.space/api/mempool") &&
             h3.GET() == 200) {
@@ -13795,6 +13943,7 @@ public:
     Serial.println("[dock] exit (usb removed)");
     WiFi.mode(WIFI_OFF); btStop();
     inDocked = false;
+    dockPriceMin = 0;               // the price's age: the last full fetch again
     cableGone();                     // seen to go: the plug-in ends here, not
                                      // at whatever sample comes next
   }

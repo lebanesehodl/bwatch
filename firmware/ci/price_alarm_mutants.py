@@ -44,10 +44,13 @@ M = [
   ("price_alarm.h", "return usd > 0 && usd < 1e12;", "return usd != 0 && usd < 1e12;", "pxUsable: negative accepted"),
   # event_queue.h
   # price_input.h: the Coinbase answers
+  ("price_input.h", "#define PX_COINBASE_RATE_MAX_CHARS 64", "#define PX_COINBASE_RATE_MAX_CHARS 31", "rates: restore the obsolete Coinbase-only 31-character limit"),
+  ("price_input.h", "return pxJsonNumberBounded<31>(s, n, out, isInt);", "return pxJsonNumberBounded<PX_COINBASE_RATE_MAX_CHARS>(s, n, out, isInt);", "number: raw/candle tokens accidentally inherit 64"),
+  ("price_input.h", "  return pxJsonNumberBounded<PX_COINBASE_RATE_MAX_CHARS>(s, n, out, isInt);", "  if (n > 31) n = 31;\n  return pxJsonNumberBounded<PX_COINBASE_RATE_MAX_CHARS>(s, n, out, isInt);", "rates: truncate to 31 before conversion"),
   ("price_input.h", "if (!pxJsonStr(doc[\"data\"][\"currency\"], &cur, &cn) || cn != 3 || memcmp(cur, \"BTC\", 3))\n    return false;", "", "rates: no BTC base check"),
   ("price_input.h", "cn != 3 || memcmp(cur, \"BTC\", 3)", "cn < 3 || memcmp(cur, \"BTC\", 3)", "rates: BTC as a prefix (BTCX passes)"),
-  ("price_input.h", "if (!pxJsonNumber(s, n, &v, &integer) || !pxUsable(v)) continue;", "if (!pxJsonNumber(s, n, &v, &integer)) continue;", "rates: zero/negative rate kept"),
-  ("price_input.h", "  if (i != n) return false;\n  char buf[32];", "  char buf[32];", "number: trailing garbage allowed"),
+  ("price_input.h", "if (!pxCoinbaseRateNumber(s, n, &v, &integer) || !pxUsable(v)) continue;", "if (!pxCoinbaseRateNumber(s, n, &v, &integer)) continue;", "rates: zero/negative rate kept"),
+  ("price_input.h", "  if (i != n) return false;\n  char buf[MaxChars + 1];", "  char buf[MaxChars + 1];", "number: trailing garbage allowed"),
   ("price_input.h", "  if (s[i] == '-') i++;\n  if (i >= n) return false;", "  if (s[i] == '-' || s[i] == '+') i++;\n  if (i >= n) return false;", "number: a leading + allowed"),
   ("price_input.h", "  if (s[i] == '0') i++;\n", "  if (s[i] == '0') { while (i < n && s[i] >= '0' && s[i] <= '9') i++; }\n", "number: leading zeros allowed"),
   ("price_input.h", "    if (!pxUsable(f[4])) return false;                            // a close\n", "", "candles: a zero/negative close kept"),
@@ -101,15 +104,15 @@ M = [
   ("price_input.h", "  if (day <= 0) return p;\n", "", "pair: no close still counts"),
   ("price_input.h", "  p.pct = (float)(((double)usd - day) / day * 100.0);", "  p.pct = (float)(((double)day - usd) / usd * 100.0);", "pair: percent the wrong way round"),
   # the sketch's price path (price_path_test.py, functions taken from the .ino)
-  ("BitcoinChronograph.ino", "    Px24Pair pair = px24Pair(&dayRefs, usd, now, px24DayOk(true, candleWake, wakeMin));",
-                             "    Px24Pair pair = { dayAgoUsd, btcChange24h, dayAgoFull };", "path: the price reuses the cached pair"),
+  ("BitcoinChronograph.ino", "      pair = px24Pair(&dayRefs, usd, now, px24DayOk(true, candleWake, wakeMin));",
+                             "      pair = { dayAgoUsd, btcChange24h, dayAgoFull };", "path: the price reuses the cached pair"),
   ("BitcoinChronograph.ino", "    btcChange24h = pair.pct;                     // all show this one pair\n", "", "path: PRC's percent left from another moment"),
   ("BitcoinChronograph.ino", "    dayRefs = refs;\n    Serial.printf(\"[chart]", "    dayRefs = refs;\n    { Px24Pair q = px24Pair(&refs, c.close[0], now, true); dayAgoUsd = q.day; dayAgoFull = q.ok; btcChange24h = q.pct; }\n    Serial.printf(\"[chart]", "path: candles publish PRC from their newest close"),
   ("BitcoinChronograph.ino", "    dayRefs = refs;\n    Serial.printf(\"[chart]", "    Serial.printf(\"[chart]", "path: candles keep no closes"),
   ("BitcoinChronograph.ino", "    uint32_t now = rtcUtcNow();                  // the one time for this price",
                              "    uint32_t now = rtcUtcNow() ? rtcUtcNow() : 1800001740;", "path: no clock, an older time stands in"),
-  ("BitcoinChronograph.ino", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow))\n", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow)) { if (dayAgoUsd > 0) btcChange24h = 0; }\n    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow))\n", "path: fetchAll writes PRC's 24H itself"),
-  ("BitcoinChronograph.ino", "            priceObserved(usdNow);          // alerts and PRC's 24H, one\n", "", "path: the dock observes nothing"),
+  ("BitcoinChronograph.ino", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow, &prov))\n", "    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow, &prov)) { if (dayAgoUsd > 0) btcChange24h = 0; }\n    if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow, &prov))\n", "path: fetchAll writes PRC's 24H itself"),
+  ("BitcoinChronograph.ino", "    priceObserved(usdNow, prov == PXP_COINBASE);   // alerts and PRC's 24H, one\n", "", "path: the dock observes nothing"),
   ("event_queue.h", "typedef uint16_t ev_t;", "typedef uint8_t ev_t;", "events: ev_t back to uint8_t"),
   ("event_queue.h", "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (ev_t)~ev); }",
                     "static inline ev_t evClear(ev_t q, ev_t ev) { return (ev_t)(q & (uint8_t)~ev); }", "evClear: (uint8_t)~ev mask"),
@@ -148,7 +151,8 @@ def run(tmp, test):
 killed = 0
 for f, old, new, label in M:
   tmp = tempfile.mkdtemp()
-  for h in ("price_alarm.h", "event_queue.h", "price_input.h", "BitcoinChronograph.ino"): shutil.copy(os.path.join(SK, h), tmp)
+  for h in ("price_alarm.h", "event_queue.h", "price_input.h", "price_snapshot.h", "price_fetch.h",
+            "weather.h", "BitcoinChronograph.ino"): shutil.copy(os.path.join(SK, h), tmp)
   src = open(os.path.join(tmp, f)).read()
   olds, news = (old, new) if isinstance(old, tuple) else ((old,), (new,))
   for o, nw in zip(olds, news):

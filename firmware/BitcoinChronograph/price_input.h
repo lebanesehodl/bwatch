@@ -30,7 +30,9 @@
 #include <ArduinoJson.h>
 #include "price_alarm.h"
 
-#define PX_RATES_MAX_BYTES    16384    // the answer is ~6 KB
+#define PX_RATES_MAX_BYTES    49152    // ~28 KB with longer decimals on Dec 19, 2026;
+                                       // CI alarms at 40 KiB; bench heap is a gate
+#define PX_COINBASE_RATE_MAX_CHARS 64 // decoded rate strings only; JSON tokens stay 31
 #define PX_CANDLES_MAX_BYTES  65536    // 300 rows is ~18 KB
 #define PX_CANDLE_KEEP        30       // rows kept, newest first: with a
                                        // current newest row the day-ago
@@ -51,9 +53,14 @@
 // One JSON number and nothing else: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?
 // The grammar is checked first, so strtod() never sees what JSON would not
 // allow ("94000oops", " 1", "+1", "NaN", "inf", "0x10"). isInt: no fraction
-// and no exponent. Finite only.
-static inline bool pxJsonNumber(const char *s, size_t n, double *out, bool *isInt) {
-  if (!s || n == 0 || n > 31) return false;
+// and no exponent. Finite only. One grammar, with compile-time bounded
+// conversion storage. The normal JSON/candle/BitPay entry point below stays
+// at 31; only Coinbase's quoted rate strings use the larger specialization.
+template <size_t MaxChars>
+static inline bool pxJsonNumberBounded(const char *s, size_t n, double *out, bool *isInt) {
+  static_assert(MaxChars > 0 && MaxChars <= PX_COINBASE_RATE_MAX_CHARS,
+                "numeric conversion must have bounded storage");
+  if (!s || n == 0 || n > MaxChars) return false;
   size_t i = 0;
   bool integer = true;
   if (s[i] == '-') i++;
@@ -75,7 +82,7 @@ static inline bool pxJsonNumber(const char *s, size_t n, double *out, bool *isIn
     if (i == d) return false;
   }
   if (i != n) return false;
-  char buf[32];
+  char buf[MaxChars + 1];
   memcpy(buf, s, n); buf[n] = 0;
   char *end = nullptr;
   double v = strtod(buf, &end);
@@ -83,6 +90,15 @@ static inline bool pxJsonNumber(const char *s, size_t n, double *out, bool *isIn
   *out = v;
   if (isInt) *isInt = integer;
   return true;
+}
+
+// Preserve the original contract for every raw JSON number, candles and
+// BitPay (including its BTC self-rate). A Coinbase string is not a raw token.
+static inline bool pxJsonNumber(const char *s, size_t n, double *out, bool *isInt) {
+  return pxJsonNumberBounded<31>(s, n, out, isInt);
+}
+static inline bool pxCoinbaseRateNumber(const char *s, size_t n, double *out, bool *isInt) {
+  return pxJsonNumberBounded<PX_COINBASE_RATE_MAX_CHARS>(s, n, out, isInt);
 }
 
 static inline bool pxOnlySpace(const char *p, size_t from, size_t n) {
@@ -256,7 +272,7 @@ static inline bool pxParseRates(const char *body, size_t len, const char *const 
   for (int i = 0; i < nCodes; i++) {
     const char *s; size_t n; double v; bool integer;
     if (!pxJsonStr(doc["data"]["rates"][codes[i]], &s, &n)) continue;
-    if (!pxJsonNumber(s, n, &v, &integer) || !pxUsable(v)) continue;
+    if (!pxCoinbaseRateNumber(s, n, &v, &integer) || !pxUsable(v)) continue;
     fresh[i] = (float)v;
   }
   return true;
