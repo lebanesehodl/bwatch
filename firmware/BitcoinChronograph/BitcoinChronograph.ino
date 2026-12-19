@@ -1388,6 +1388,9 @@ public:
     void writeWithin(uint32_t ms) { if (sslclient) sslclient->socket_timeout = ms ? ms : 1; }
   };
   struct PxRadio {
+    void (*onStart)(void *ctx, int provider) = nullptr;   // the sync row, if any
+    void *ctx = nullptr;
+    void starting(int p) { if (onStart) onStart(ctx, p); }
     void *alloc(size_t n) {
       Serial.printf("[px] heap free %u, largest %u, want %u\n", (unsigned)ESP.getFreeHeap(),
                     (unsigned)ESP.getMaxAllocHeap(), (unsigned)n);
@@ -1444,11 +1447,13 @@ public:
   // cached price LIVE, and kept a cached rate for a currency the answer left
   // out. usdNow: this answer's USD, for the price alerts, or 0. Returns the
   // provider (PXP_COINBASE, PXP_BITPAY) or PXP_NONE, when nothing changed.
-  int fetchPrice(float *usdNow) {
+  // onStart(ctx, provider) is told before each provider is tried.
+  int fetchPrice(float *usdNow, void (*onStart)(void *, int) = nullptr, void *ctx = nullptr) {
     *usdNow = 0;
     float fresh[NUM_CUR];
     PxAttempt at[2];
     PxRadio radio;
+    radio.onStart = onStart; radio.ctx = ctx;
     int prov = pxFetchSnapshot(radio, CUR_CODES, NUM_CUR, fresh, at);
     for (int k = 0; k < 2; k++) {
       if (at[k].provider == PXP_NONE) continue;
@@ -1462,6 +1467,14 @@ public:
     return prov;
   }
 
+  // The sync screen's price row while a provider is tried: COINBASE is put up
+  // by fetchAll before the radio; BITPAY replaces it only when the fallback is
+  // really tried. Why Coinbase failed goes to serial, never here.
+  static void pxSyncStart(void *self, int p) {
+    if (p == PXP_BITPAY)
+      static_cast<BitcoinChrono *>(self)->syncStep(SY_PRICE, pxSyncName(p), 0);
+  }
+
   // ONE call prices BTC in every currency we speak (fetchPrice), plus gold
   // in USD (the %% GOLD ratio is currency-invariant, so USD on both legs).
   // *prov: who answered the price, PXP_NONE when nobody did.
@@ -1469,7 +1482,7 @@ public:
     *usdNow = 0;
     *prov = PXP_NONE;
     if (ownRadio && !myConnectWiFi()) return false;
-    *prov = fetchPrice(usdNow);
+    *prov = fetchPrice(usdNow, syncOn ? pxSyncStart : nullptr, this);
     bool ok = *prov != PXP_NONE;
     if (wantGold) { // gold, USD: XAU spot x ~6.95B above-ground ounces (216k
       // tonnes, drifts ~1.5%%/yr from mining — revisit the constant eventually)
@@ -1780,11 +1793,11 @@ public:
     int prov = PXP_NONE;                           // who gave it
     if (fetchRates(false, tierDue(goldWake, GOLD_EVERY_MIN, all), &usdNow, &prov))
       haveData = ok = true;                        // all twenty (+ gold when due)
-    if (syncOn) {
-      char t[24];
-      if (ok) { char g[20]; grouped(g, 20, (long long)(btcPrice + 0.5));
-                snprintf(t, 24, "%s %s", CUR_CODES[curIdx], g); }
-      syncStep(SY_PRICE, ok ? t : "NO ANSWER", ok ? 1 : 2);
+    if (syncOn) {                     // who answered, and the price if it fits
+      char t[24], g[20] = "";
+      if (ok) grouped(g, 20, (long long)(btcPrice + 0.5));
+      pxSyncResult(t, sizeof t, prov, CUR_CODES[curIdx], g);
+      syncStep(SY_PRICE, t, ok ? 1 : 2);
       syncStep(SY_TIP, "MEMPOOL", 0);
     }
     // PRC's 24H follows the live price between chart fetches: published by
@@ -9028,6 +9041,9 @@ public:
     const bool heightFace = dispMode == M_HGHT || dispMode == M_MEMP ||
                             dispMode == M_SUPL || dispMode == M_HALV;
     const bool chainFace = dispMode == M_FEES || dispMode == M_WALT;
+    // CAP is price x the fetched height: it needs both, and is as old as the
+    // older of the two (Lead)
+    const bool capFace = dispMode == M_MCAP;
     if (walletScanArmed) strcpy(tag, "SCAN");
     else if (captivePortal) strcpy(tag, "PRTL");  // a login page is in the way
     else if (travelActive) strcpy(tag, "TRVL");   // nothing here is now
@@ -9058,11 +9074,12 @@ public:
     // height at all it has no data.
     else if (!haveData && !heightFace)
       strcpy(tag, blockHeight > 0 ? "NO PRICE" : "NO DATA");
-    else if (heightFace && blockHeight <= 0) strcpy(tag, "NO DATA");
+    else if ((heightFace || capFace) && blockHeight <= 0) strcpy(tag, "NO DATA");
     else {
       // the fetch cadence is 15 min, so 20 means a cycle was actually
       // missed. an hour of "LIVE" would cover three failures in a row.
       long e = heightFace ? heightStaleMinutes() : staleMinutes();
+      if (capFace && heightStaleMinutes() > e) e = heightStaleMinutes();
       // COLD (fulls only, fetches wait) stands in for LIVE only: a cold
       // watch's numbers age fastest, so OLD and DEMO must still win
       if (e < staleAfter()) strcpy(tag, tempMode == TEMP_COLD ? "COLD" : "LIVE");

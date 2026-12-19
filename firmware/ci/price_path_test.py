@@ -73,14 +73,22 @@ dock = code[code.index("  bool dockPricePoll() {"):]
 dock = dock[:dock.index("\n  }\n")]
 static(dock.count(OBS) == 1 and dock.count("fetchPrice(") == 1,
        "source: the dock's poll observes its own fresh price once")
-static(code.count("fetchPrice(&usdNow)") == 1 and code.count("fetchPrice(usdNow)") == 1,
+static(code.count("fetchPrice(&usdNow)") == 1 and code.count("fetchPrice(usdNow,") == 1 and
+       code.count("fetchPrice(") == 3,
        "source: one price path, fetchRates' and the dock poll's")
 static(not re.search(r"\b(lastFetchMin|failCount|nextTryWake)\s*=(?!=)", dock),
        "source: the dock's poll writes none of the full fetch's schedule")
+i_cb = fa.find('syncStep(SY_PRICE, "COINBASE", 0);'); i_fr = fa.find("fetchRates(")
+static(0 <= i_cb < i_fr and "pxSyncResult(t, sizeof t, prov, CUR_CODES[curIdx], g);" in fa,
+       "source: the sync row says COINBASE before the radio, then pxSyncResult for who answered")
+ss = code[code.index("  static void pxSyncStart("):]
+ss = ss[:ss.index("\n  }\n")]
+static("if (p == PXP_BITPAY)" in ss and "fetchPrice(usdNow, syncOn ? pxSyncStart : nullptr, this)" in code,
+       "source: BITPAY replaces it only when the fallback is tried, and only on the sync screen")
 
 funcs = "\n".join([
     extract("  struct PxTls", "\n  // BTC in every currency we speak"),
-    extract("  int fetchPrice(float *usdNow) {", "\n  // ONE call prices BTC"),
+    extract("  int fetchPrice(float *usdNow,", "\n  // The sync screen's price row while"),
     extract("  bool fetchCandles(WiFiClientSecure &client)", "\n  // ---------------- data ----------------"),
     extract("  void priceObserved(float usd, bool sameSource)", "\n  // Unix time now,"),
     extract("  uint32_t dockPriceMin = 0;", "\n  bool dockPricePoll() {"),

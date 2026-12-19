@@ -95,6 +95,8 @@ struct Plan { int phase; std::string answer; bool closes; };
 struct FakeNet {
   std::vector<Plan> plan;            // by attempt, in order
   std::vector<int> asked;            // providers asked, in order
+  std::vector<int> started;          // providers announced (the sync row), in order
+  void starting(int p) { started.push_back(p); }
   std::vector<size_t> caps;          // caps passed
   size_t allocFailAt = (size_t)-1;   // nth alloc returns nullptr
   size_t allocs = 0, live = 0;
@@ -134,7 +136,7 @@ static int run(FakeNet &n, PxAttempt a[2]) { resetOut(); return pxFetchSnapshot(
 
 int main() {
   PxAttempt a[2];
-  const std::string cbLive = coinbase(21529), bpLive = bitpay();
+  const std::string cbLive = coinbase(21529), bpLive = bitpay(-1, nullptr, 11000);   // live sizes, Dec 19
   printf("fixtures: coinbase %zu bytes, bitpay %zu bytes\n", cbLive.size(), bpLive.size());
 
   // ---- Coinbase answers: Coinbase, and nobody else is asked ----
@@ -236,6 +238,33 @@ int main() {
     int p2 = run(n, a);
     check(p1 == PXP_BITPAY && p2 == PXP_COINBASE && n.asked.size() == 3 && n.asked[2] == PXP_COINBASE && isCoinbase(),
           "no latch: after a BitPay fetch, the next asks Coinbase first, and takes it"); }
+
+  // ---- the sync row: who is tried, in order; BitPay only when it really is ----
+  { FakeNet n; n.plan = {{PXF_OK, http200(cbLive), true}};
+    run(n, a);
+    check(n.started == std::vector<int>{PXP_COINBASE}, "sync: Coinbase answers: only COINBASE announced"); }
+  { FakeNet n; n.plan = {{PXF_CONNECT, "", true}, {PXF_OK, http200(bpLive), true}};
+    run(n, a);
+    check((n.started == std::vector<int>{PXP_COINBASE, PXP_BITPAY}), "sync: fallback: COINBASE, then BITPAY"); }
+  { FakeNet n; n.plan = {{PXF_CONNECT, "", true}, {PXF_DNS, "", true}};
+    run(n, a);
+    check((n.started == std::vector<int>{PXP_COINBASE, PXP_BITPAY}), "sync: both fail: COINBASE, then BITPAY"); }
+  { char r[24];
+    pxSyncResult(r, sizeof r, PXP_COINBASE, "USD", "97,412");
+    check(!strcmp(r, "COINBASE USD 97,412") && strlen(r) == 19, "sync row: 19 characters: COINBASE USD 97,412 whole");
+    pxSyncResult(r, sizeof r, PXP_BITPAY, "USD", "46,804");
+    check(!strcmp(r, "BITPAY USD 46,804"), "sync row: fallback success: BITPAY USD 46,804");
+    pxSyncResult(r, sizeof r, PXP_COINBASE, "USD", "100,000");
+    check(!strcmp(r, "COINBASE"), "sync row: 20 characters: the name alone, no clipped price");
+    pxSyncResult(r, sizeof r, PXP_COINBASE, "LBP", "4,240,791,262");
+    check(!strcmp(r, "COINBASE"), "sync row: LBP: the name alone");
+    pxSyncResult(r, sizeof r, PXP_BITPAY, "KRW", "62,945,791");
+    check(!strcmp(r, "BITPAY"), "sync row: KRW from BitPay (21): the name alone");
+    char tiny[12];
+    pxSyncResult(tiny, sizeof tiny, PXP_BITPAY, "USD", "46,804");
+    check(!strcmp(tiny, "BITPAY"), "sync row: a short buffer never shows a clipped price");
+    pxSyncResult(r, sizeof r, PXP_NONE, "USD", "");
+    check(!strcmp(r, "NO ANSWER"), "sync row: both failed: NO ANSWER"); }
 
   // ---- caps: separate, headers on top of each body ceiling ----
   { FakeNet n; n.plan = {{PXF_DNS, "", true}, {PXF_DNS, "", true}};

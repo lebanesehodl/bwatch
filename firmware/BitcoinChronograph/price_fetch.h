@@ -114,7 +114,23 @@ static inline int pxHttpStatus(const char *b, size_t n) {
   return s;
 }
 
+// The sync screen's price row (Voice's rule, Lead-approved): the provider's
+// name while it is tried; on success the name, the currency and the price
+// only if the WHOLE string fits the row's PX_SYNC_COLS characters (measured
+// untruncated, by snprintf's return), else the name alone, never a clipped
+// number; NO ANSWER when both failed.
+#define PX_SYNC_COLS 19
+static inline const char *pxSyncName(int p) {
+  return p == PXP_COINBASE ? "COINBASE" : p == PXP_BITPAY ? "BITPAY" : "NO ANSWER";
+}
+static inline void pxSyncResult(char *out, size_t n, int p, const char *cur, const char *price) {
+  if (p != PXP_COINBASE && p != PXP_BITPAY) { snprintf(out, n, "%s", pxSyncName(p)); return; }
+  int k = snprintf(out, n, "%s %s %s", pxSyncName(p), cur, price);
+  if (k < 0 || k > PX_SYNC_COLS || (size_t)k >= n) snprintf(out, n, "%s", pxSyncName(p));
+}
+
 // One provider, once. Net gives the radio and the memory:
+//   void  starting(int provider)   about to try it (the sync screen's row)
 //   void *alloc(size_t)            the answer's buffer (nullptr: none)
 //   void  release(void *)
 //   int   get(int provider, char *buf, size_t cap, size_t *len, PxAttempt *a)
@@ -162,10 +178,12 @@ static inline int pxFetchSnapshot(Net &net, const char *const *codes, int count,
     memset(&a[0], 0, sizeof a[0]);
     return PXP_NONE;
   }
+  net.starting(PXP_COINBASE);
   if (pxTry(net, PXP_COINBASE, codes, count, fresh, &a[0])) {
     memcpy(out, fresh, (size_t)count * sizeof *out);
     return PXP_COINBASE;
   }
+  net.starting(PXP_BITPAY);                       // only when it is really tried
   if (pxTry(net, PXP_BITPAY, codes, count, fresh, &a[1])) {
     memcpy(out, fresh, (size_t)count * sizeof *out);
     return PXP_BITPAY;
