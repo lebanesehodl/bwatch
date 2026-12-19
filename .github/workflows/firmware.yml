@@ -67,6 +67,18 @@ jobs:
             exit 1
           }
 
+      # The public Coinbase answer grew beyond the old 16 KiB parser cap.
+      # Fail visibly on reachability/schema errors or at 28 KiB headroom,
+      # before the 32 KiB firmware ceiling. BitPay has an independent 12 KiB
+      # alarm against its 16 KiB cap. Never turn a network error into a passing
+      # skip. One request per provider/workflow, not one per build leg.
+      - name: Check live price-provider response headroom
+        if: matrix.build == 'customer'
+        run: |
+          python3 firmware/ci/rates_live_check_test.py
+          python3 firmware/ci/rates_live_check.py
+          python3 firmware/ci/rates_live_check.py --provider bitpay
+
       - name: Build
         id: build
         run: firmware/ci/build.sh

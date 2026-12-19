@@ -87,6 +87,11 @@ done
 "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
   "$here/price_input_test.cpp" -o "$tmp/price_input_test"
 "$tmp/price_input_test"
+# Complete Coinbase/BitPay rate snapshots: all currencies from one answer,
+# no partial publication or cached-success path, and strict provider types.
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" -I"$libs/ArduinoJson/src" \
+  "$here/price_snapshot_test.cpp" -o "$tmp/price_snapshot_test"
+"$tmp/price_snapshot_test"
 # The sketch's own price path (readRates, fetchCandles, priceObserved, taken
 # out of the .ino unchanged) in the periodic fetch's and the dock's real
 # order: one observation publishes PRC's 24H pair and judges the alerts.
