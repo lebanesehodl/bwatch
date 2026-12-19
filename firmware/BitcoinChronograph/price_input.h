@@ -30,7 +30,8 @@
 #include <ArduinoJson.h>
 #include "price_alarm.h"
 
-#define PX_RATES_MAX_BYTES    16384    // the answer is ~6 KB
+#define PX_RATES_MAX_BYTES    32768    // ~22 KB / ~700 rates on Dec 19, 2026;
+                                       // CI alarms at 28 KiB, before this ceiling
 #define PX_CANDLES_MAX_BYTES  65536    // 300 rows is ~18 KB
 #define PX_CANDLE_KEEP        30       // rows kept, newest first: with a
                                        // current newest row the day-ago

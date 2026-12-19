@@ -13,6 +13,7 @@
 #include <utility>
 #include <algorithm>
 #include "price_input.h"
+#include "price_rates_fixture.h"
 
 static int fails = 0, checks = 0;
 static void check(bool ok, const char *what) {
@@ -75,6 +76,20 @@ static void testRates() {
     big += std::string(PX_RATES_MAX_BYTES + 1 - big.size(), ' ');   // valid, one byte over
     float f[3];
     check(!pxParseRates(big.c_str(), big.size(), CODES, 3, f) && f[0] == 0, "rates: over the byte cap"); }
+  // Coinbase grew to ~22 KB by Dec 19, 2026. A valid answer of that size
+  // failed on #54's 16 KiB cap, even with working Wi-Fi/HTTP. Exercise every
+  // required currency through the real parser, not only a padded USD stub.
+  for (size_t size : {size_t(21529), size_t(22000), size_t(PX_RATES_MAX_BYTES)}) {
+    std::string body = pxRatesFixture(size); float rates[20];
+    bool accepted = pxParseRates(body.data(), body.size(), PX_FIX_CODES, 20, rates);
+    check(body.size() == size && accepted, "rates: valid real-size answer and exact ceiling accepted");
+    for (int i=0;i<20;++i)
+      check(accepted && rates[i] == (float)std::strtod(PX_FIX_VALUES[i],nullptr),
+            "rates: all20 values survive a real-size answer");
+  }
+  { std::string body=pxRatesFixture(PX_RATES_MAX_BYTES+1);float rates[20];
+    check(!pxParseRates(body.data(),body.size(),PX_FIX_CODES,20,rates), "rates: real-size fixture over cap refused");
+    for(float v:rates)check(v==0,"rates: oversize answer publishes no currency"); }
   // strict JSON, before ArduinoJson's leniency (Bitcoin's review of 491a0f7)
   const char *notJson[] = {
     "{'data':{'currency':'BTC','rates':{'USD':'94000'}}}",

@@ -1367,7 +1367,8 @@ public:
   // ONE call prices BTC in every currency we speak, plus gold in USD
   // (the %% GOLD ratio is currency-invariant, so USD on both legs)
   // Read BTC in every currency we speak out of Coinbase's exchange-rates
-  // answer. The filter names only ours: the full answer is ~170 rates.
+  // answer. The filter names only ours: the full answer is ~700 rates
+  // (~22 KB on Dec 19, 2026), including currencies the watch does not use.
   // usdNow: the USD price THIS answer carried, or 0. The return value says
   // there is a USD rate at all, which an older answer can still provide; the
   // price alerts act only on usdNow. pxParseRates (price_input.h) takes only
