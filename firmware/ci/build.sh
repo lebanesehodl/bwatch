@@ -160,6 +160,10 @@ python3 "$here/rest_ext1_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
 "$tmp/charge_state_test"
 python3 "$here/charge_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
   "$tmp/charge_path" "$cxx"
+# TEST IMAGE ONLY (fw/stat-diag): the GPIO10 reader reads and shows, and
+# decides and keeps nothing; without it the sketch is #51 4468bbd's
+python3 "$here/stat_diag_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/stat_diag" "$cxx"
 
 # The commit this builds, stamped into the firmware for About (FW_ID in the
 # sketch) and into the images' names below: the same seven characters.

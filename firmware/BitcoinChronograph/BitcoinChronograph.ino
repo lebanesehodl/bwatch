@@ -360,6 +360,9 @@ const char *HASH_URL = "https://mempool.space/api/v1/mining/hashrate/3d";
 // terminates. That is ground truth for "is the cell actually taking charge",
 // which a voltage reading alone cannot tell you.
 #define CHG_STAT_PIN 10
+#ifndef STAT_DIAG              // TEST IMAGE ONLY (fw/stat-diag): the GPIO10
+#define STAT_DIAG 1            // diagnostic on the charging card. 0 builds
+#endif  // STAT_DIAG           // #51 (4468bbd) exactly.
 
 #define FETCH_EVERY_MIN 15   // the fallback. The live interval comes from
                              // fetchEveryMin(), which follows the chain's
@@ -5240,6 +5243,62 @@ public:
                    onMs >= USB_SETTLE_MIN * 60UL * 1000UL;
     return chargeVerdict(true, low, chgSeenOn, settled);
   }
+#if STAT_DIAG
+  // TEST IMAGE ONLY: what GPIO10, the charge IC's status line, reads, shown
+  // as plain numbers on the charging card (OP's watch, Dec 19). It decides
+  // nothing: chargeState() never sees these readings, and nothing here is
+  // stored (no RTC, no NVS, no prefs). On the v3.0 schematic the line is the
+  // middle of R5 51k (to VBUS) and R6 100k (to GND), pulled down by the
+  // TP4054's open-drain CHRG while it charges. Three readings, in order:
+  //   pullup  the pin as chargeState() reads it (INPUT_PULLUP, 60 us to
+  //           settle), 16 reads 50 us apart, counted LOW
+  //   nopull  one read as INPUT, no pull: the divider alone
+  //   ADC     ADC1_CH9 through analogReadMilliVolts() (the chip's eFuse
+  //           calibration, the core's default 11 dB attenuation: about
+  //           0-3100 mV, so a line above that reads at the top: raw 4095,
+  //           shown MAX), and analogRead()'s raw count, the medians of five.
+  //           analogRead() puts the pin in ANALOG mode, which turns both
+  //           pulls off (esp32-hal-gpio.c, mode >= 0x20): the divider alone.
+  // The pin ends as chargeState() leaves it: INPUT_PULLUP.
+  struct StatDiag { uint8_t puLow, n; bool np; uint16_t mv, raw; };
+  void statDiag(StatDiag &d) {
+    pinMode(CHG_STAT_PIN, INPUT_PULLUP);
+    delayMicroseconds(60);
+    d.n = 16; d.puLow = 0;
+    for (int i = 0; i < 16; i++) {
+      if (digitalRead(CHG_STAT_PIN) == LOW) d.puLow++;
+      delayMicroseconds(50);
+    }
+    pinMode(CHG_STAT_PIN, INPUT);
+    delayMicroseconds(200);
+    d.np = digitalRead(CHG_STAT_PIN) == HIGH;
+    uint16_t mv[5], raw[5];
+    for (int i = 0; i < 5; i++) {
+      raw[i] = (uint16_t)analogRead(CHG_STAT_PIN);
+      mv[i]  = (uint16_t)analogReadMilliVolts(CHG_STAT_PIN);
+    }
+    for (int i = 1; i < 5; i++)                    // the medians of five
+      for (int j = i; j > 0 && raw[j - 1] > raw[j]; j--) {
+        uint16_t t = raw[j]; raw[j] = raw[j - 1]; raw[j - 1] = t; }
+    for (int i = 1; i < 5; i++)
+      for (int j = i; j > 0 && mv[j - 1] > mv[j]; j--) {
+        uint16_t t = mv[j]; mv[j] = mv[j - 1]; mv[j - 1] = t; }
+    d.raw = raw[2]; d.mv = mv[2];
+    pinMode(CHG_STAT_PIN, INPUT_PULLUP);
+  }
+  // Three rows of the 6 px font, 32 characters at most (8 + 32 * 6 = 200).
+  // "LOW seen" is chgSeenOn, the plug-in's own record that chargeState()
+  // ever saw the line LOW; "Batt pin" the battery ADC as About's Pwr line
+  // reads it (on the cable: the charger's output, not the cell).
+  static void statDiagRows(char r[3][33], const StatDiag &d, bool seen, float bat) {
+    snprintf(r[0], 33, "PIN10 pullup %u/%u LOW  nopull %c", d.puLow, d.n, d.np ? 'H' : 'L');
+    snprintf(r[1], 33, "ADC10 %u mV  raw %u%s", d.mv > 9999 ? 9999 : d.mv,
+             d.raw > 4095 ? 4095 : d.raw, d.raw >= 4095 ? " MAX" : "");
+    if (bat < 0) bat = 0;
+    if (bat > 9.99f) bat = 9.99f;
+    snprintf(r[2], 33, "LOW seen %s  Batt pin %.2f V", seen ? "yes" : "no", bat);
+  }
+#endif  // STAT_DIAG
 
   // one ADC sample moves a few points on noise; the median of five drops
   // outliers without averaging a spike back in
@@ -5655,6 +5714,15 @@ public:
       display.setCursor(8, y); display.print(c.small[i]);
       y += 11;
     }
+#if STAT_DIAG
+    // TEST IMAGE ONLY: the GPIO10 readings, between the card's own lines
+    // (they end by y 132) and the Wi-Fi line (y 166)
+    {
+      StatDiag d; statDiag(d);
+      char r[3][33]; statDiagRows(r, d, chgSeenOn, batteryVolts());
+      for (int i = 0; i < 3; i++) { display.setCursor(8, 136 + 10 * i); display.print(r[i]); }
+    }
+#endif  // STAT_DIAG
     if (c.wifi) { display.setCursor(8, 166); display.print(CARD_WIFI); }
     // the dock label beside DOWN, the bottom-right button: 9 pt, where the
     // 6 px font's [ reads as a C
