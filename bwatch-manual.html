@@ -287,7 +287,7 @@ footer a{color:var(--ink)}
         <span>Whatever the current instrument measures. Sets smaller as it grows longer, so
         the figure is never abbreviated.</span></span></li>
       <li><span class="n">3</span><span><b>The box</b>
-        <span>A second reading for the same instrument. UP turns it. This is where most of
+        <span>A second reading for the same instrument. BACK turns it. This is where most of
         the watch hides.</span></span></li>
       <li><span class="n">4</span><span><b>Epoch and halving</b>
         <span>Two dials, always on: progress through the difficulty period, and progress to
@@ -310,7 +310,7 @@ footer a{color:var(--ink)}
     <div>
       <h2>Four buttons</h2>
       <p>There is no touchscreen and no gesture to learn. Two of these do almost everything:
-         <b>MODE</b> picks the instrument, <b>UP</b> turns its crown.</p>
+         <b>UP</b> picks the instrument, <b>BACK</b> turns its crown.</p>
     </div>
   </div>
 
@@ -339,8 +339,8 @@ footer a{color:var(--ink)}
           <text x="192" y="156" text-anchor="end">DOWN</text>
         </g>
         <g font-family="SF Mono, monospace" font-size="7" fill="#F2EFE6" opacity=".65">
-          <text x="100" y="96" text-anchor="middle">BACK = MODE</text>
-          <text x="100" y="108" text-anchor="middle">UP = THE CROWN</text>
+          <text x="100" y="96" text-anchor="middle">BACK = THE CROWN</text>
+          <text x="100" y="108" text-anchor="middle">UP = NEXT</text>
         </g>
       </svg>
     </div>
@@ -348,15 +348,15 @@ footer a{color:var(--ink)}
     <div>
       <table>
         <tr><th>Button</th><th>Press</th><th>Hold</th></tr>
-        <tr><td class="k">MODE / BACK</td>
-            <td>Next instrument</td>
-            <td class="hold">Return from time travel</td></tr>
+        <tr><td class="k">BACK</td>
+            <td>Turn the box dial. In WAL, cycle balance, receive QR and Lightning</td>
+            <td class="hold">Return from time travel. In WAL, hide the balance</td></tr>
         <tr><td class="k">UP</td>
-            <td>Turn the box dial. In WAL, cycle receive QR and Lightning</td>
+            <td>Next instrument</td>
             <td class="hold">Fetch everything now</td></tr>
         <tr><td class="k">DOWN</td>
-            <td>Light, dark, or automatic theme. On the charging screen, open DOCK</td>
-            <td class="hold">In WAL, hide the balance</td></tr>
+            <td>Previous instrument. On the charging screen, open DOCK</td>
+            <td class="hold">&mdash;</td></tr>
         <tr><td class="k">MENU</td>
             <td>Settings, wallet, time travel</td>
             <td class="hold">In time travel, launch</td></tr>
@@ -423,7 +423,7 @@ footer a{color:var(--ink)}
     <div class="cnum">03</div>
     <div>
       <h2>Twelve instruments</h2>
-      <p>MODE walks through them in order. Each one owns the big number, the box, and the
+      <p>UP walks through them in order, and DOWN walks back. Each one owns the big number, the box, and the
          line beneath — everything else on the face stays where it is.</p>
       <p>Ten are in the cycle out of the box: HGT, MEM, PRC, SAT, CAP, FEE, SUP, HLV, WAL and JOE.
          The pages below draw nine of them — MEM is a second view of the chain, beside HGT, and
@@ -590,7 +590,7 @@ footer a{color:var(--ink)}
       <div class="note">
         <div class="eyebrow">On the zpub</div>
         <p>A zpub derives addresses and cannot sign. Losing the watch loses no coins. It does
-        reveal your balance to anyone holding it, which is what <b>hold DOWN</b> in WAL is
+        reveal your balance to anyone holding it, which is what <b>hold BACK</b> in WAL is
         for — the numbers go behind dashes and the receive QR keeps working.</p>
       </div>
       <div class="note">
@@ -626,35 +626,35 @@ const MODES = [
   { tag:"HGT", name:"Block height", big:"964,379", unit:"TIMECHAIN TIP",
     box:["3.125","BTC RWD"],
     txt:"The last fetched chain tip. Once that height data goes stale, HGT can estimate forward from it.",
-    up:"UP: reward · miner · retarget · min/blk · txs · hashrate · unconfirmed" },
+    up:"BACK: reward · miner · retarget · min/blk · txs · hashrate · unconfirmed" },
   { tag:"PRC", name:"Price", big:"79,214", unit:"USD / BTC",
     box:["+2.4","24H %"],
     txt:"One coin, in twenty currencies. Six on the dial out of the box, the rest in My Watch › Currency. Spelled out in full, whatever the scale.",
-    up:"UP: switch currency" },
+    up:"BACK: switch currency" },
   { tag:"SAT", name:"Sats per unit", big:"1,262", unit:"SAT / USD",
     box:["0.0008","/SAT"],
     txt:"How many satoshis a unit of fiat buys. The box is the other side of it: one satoshi, in the same currency.",
-    up:"UP: switch currency" },
+    up:"BACK: switch currency" },
   { tag:"CAP", name:"Market cap", big:"1.60", unit:"TRILLION USD",
     box:["9.4","% GOLD"],
     txt:"What the whole issued supply is worth, and what share of gold it has taken.",
-    up:"UP: switch currency" },
+    up:"BACK: switch currency" },
   { tag:"FEE", name:"Fees", big:"0.25", unit:"SAT/VB FAST",
     box:["0.20","MEDIUM"],
     txt:"What it costs to be confirmed. Two decimals, because a quiet mempool runs below one.",
-    up:"UP: high · medium · low" },
+    up:"BACK: high · medium · low" },
   { tag:"SUP", name:"Supply", big:"20,075,734", unit:"BTC ISSUED",
     box:["95.60","% MINED"],
     txt:"Every coin issued, derived on the watch from height alone. No API is involved.",
-    up:"UP: issued · remaining" },
+    up:"BACK: issued · remaining" },
   { tag:"HLV", name:"Halving", big:"1,050,000", unit:"NEXT HALVING",
     box:["1.5625","B NEXT"],
     txt:"The almanac: the next six halvings, their heights, dates and subsidies.",
-    up:"UP: step through six epochs" },
+    up:"BACK: step through six epochs" },
   { tag:"WAL", name:"Wallet", big:"0.00700", unit:"BTC BALANCE",
     box:["+21000","TX"],
     txt:"Watch-only, from a zpub. It derives addresses; it cannot sign.",
-    up:"UP: balance · receive QR · Lightning" },
+    up:"BACK: balance · receive QR · Lightning" },
   { tag:"JOE", name:"Just a watch", big:"10:47", unit:"",
     box:null,
     txt:"Time, day, date. No height, no strip, no reason for anyone to ask what you are wearing.",
@@ -766,7 +766,7 @@ const TRAVEL = [
     unit:"BTC REMAINING", boxText:"99.9440  % MINED", mined:null,
     arrive:"ARRIVING AUG 2051",
     txt:"Everything left to mine, ever. Eleven thousand coins across the following ninety years — the last one lands around 2140.",
-    up:"UP: issued · remaining" }
+    up:"BACK: issued · remaining" }
 ];
 
 
@@ -788,7 +788,7 @@ const PAST = [
     unit:"BTC REMAINING", boxText:"50.0001  % MINED", mined:null,
     arrive:"ARRIVED NOV 2012",
     txt:"Ten and a half million left. Standing here, more than 99% of the coins issued since were still unmined.",
-    up:"UP: issued · remaining" }
+    up:"BACK: issued · remaining" }
 ];
 
 function pastMenu(){
