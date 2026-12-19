@@ -16,12 +16,14 @@ What it holds (Lead's rulings, Dec 19):
     until the next full fetch;
   - a cold dock (no price yet) gets one from a light poll (haveData);
   - the tag: HGT, MEM, SUP and HLV keep their height's age (NO DATA with no
-    height); FEE and WAL the older of the tip's and the price's ages, never
-    NO PRICE; MKT and BSK their own fiatTag() first; PRC, SAT and CAP say
-    NO PRICE (chain data came) or NO DATA (nothing did) when there is no
-    price; a fee request failing while tip and price answer still reads
-    LIVE on FEE (pinned: no fee stamp exists);
-    SCAN, PRTL, TRVL, FTCH, DOCK, HOT and the charge tags still outrank it.
+    height); FEE and WAL show no age at all, a blank slot whatever the
+    price and the height (no clock the watch keeps measures fees or the
+    balance, and none is borrowed), never NO PRICE or NO DATA; MKT and BSK
+    their own fiatTag() first; PRC, SAT and CAP say NO DATA when nothing
+    came, NO PRICE when chain data came but no price; CAP with a price but
+    no fetched height says NO DATA, and with both takes the older age;
+    SCAN, PRTL, TRVL, FTCH, DOCK, HOT and the charge tags still outrank
+    all of it, on FEE and WAL too.
 
 usage: price_dock_test.py <sketch.ino> <sketch dir> <work dir>
 """
