@@ -13,10 +13,11 @@ Run without arguments for the live check. --fixture is explicitly offline and
 is for deterministic tests only; the workflow always runs the live default.
 """
 import argparse
-import decimal
 import json
+import math
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 
@@ -29,6 +30,29 @@ CODES = "USD EUR CAD JPY GBP CHF AUD CNY HKD SGD INR KRW BRL MXN ARS TRY ZAR NGN
 
 class Refused(Exception):
     pass
+
+
+def firmware_number(token):
+    """pxJsonNumber's lexical limit and binary64 conversion, before fiat bounds."""
+    if not 1 <= len(token) <= 31 or not re.fullmatch(
+            r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", token):
+        raise ValueError("not a bounded JSON number")
+    value = float(token)
+    if not math.isfinite(value) or abs(value) > 1e300:
+        raise ValueError("not a finite firmware number")
+    return value
+
+
+class JsonNumber:
+    """Keep the original numeric lexeme; JSON strings remain plain str.
+
+    pxJsonStrict applies pxJsonNumber to raw numeric tokens throughout the
+    document. Unknown Coinbase *strings* are not converted or length-limited.
+    Required fiat bounds are separate and do not constrain unrelated assets.
+    """
+    def __init__(self, token):
+        self.token = token
+        self.value = firmware_number(token)
 
 
 def assess(raw, cap, provider="coinbase"):
@@ -48,7 +72,8 @@ def assess(raw, cap, provider="coinbase"):
         def no_constant(_):
             raise ValueError("non-JSON constant")
         doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
-                         parse_constant=no_constant, parse_float=decimal.Decimal)
+                         parse_constant=no_constant, parse_float=JsonNumber,
+                         parse_int=JsonNumber)
         data = doc["data"]
         if provider == "coinbase":
             if data["currency"] != "BTC" or not isinstance(data["rates"], dict):
@@ -67,20 +92,26 @@ def assess(raw, cap, provider="coinbase"):
                 if code in rates:
                     raise ValueError("duplicate required code")
                 rates[code] = entry["rate"]
-            if isinstance(rates["BTC"], bool) or not isinstance(rates["BTC"], (int, decimal.Decimal)) or rates["BTC"] != 1:
+            if not isinstance(rates["BTC"], JsonNumber) or rates["BTC"].value != 1:
                 raise ValueError("not numeric BTC=1")
         for code in CODES:
             rate = rates[code]
             if provider == "coinbase":
-                if not isinstance(rate, str) or not re.fullmatch(
-                        r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", rate):
+                if not isinstance(rate, str):
                     raise ValueError("not a string number")
-            elif isinstance(rate, bool) or not isinstance(rate, (int, decimal.Decimal)):
-                raise ValueError("not a JSON number")
-            value = decimal.Decimal(rate)
-            if not value.is_finite() or not 0 < value < decimal.Decimal("1e12"):
+                value = firmware_number(rate)
+            else:
+                if not isinstance(rate, JsonNumber):
+                    raise ValueError("not a JSON number")
+                value = rate.value
+            if not 0 < value < 1e12:
                 raise ValueError("unusable required rate")
-    except (ValueError, KeyError, TypeError, decimal.InvalidOperation):
+            # pxSnapRate rechecks after narrowing to the watch's float. A
+            # positive binary64 rate that underflows there is still missing.
+            narrowed = struct.unpack("f", struct.pack("f", value))[0]
+            if not 0 < narrowed < 1e12:
+                raise ValueError("unusable narrowed rate")
+    except (ValueError, KeyError, TypeError, OverflowError):
         raise Refused(f"BODY_INVALID: expected a whole {provider} BTC-rates answer with all20 usable rates") from None
     return f"OK: bytes={len(raw)} rates={len(rates)} required=20 alarm={alarm} cap={cap}"
 

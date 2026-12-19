@@ -138,6 +138,22 @@ int main() {
   accepted(pxParseCoinbaseSnapshot, replaceOne(cb,"\"100000\"","\"1\\u0030\\u0030\\u0030\\u0030\\u0030\""), "escaped Coinbase numeric string");
   refused(pxParseCoinbaseSnapshot, replaceOne(cb,"\"USD\":\"100000\"","\"USD\":\"100000\",\"U\\u0053D\":\"100000\""), "escaped duplicate Coinbase code");
   refused(pxParseBitpaySnapshot, replaceOne(bp,"{\"code\":\"BTC\",\"rate\":1}","{\"code\":\"BTC\",\"rate\":1},{\"code\":\"B\\u0054C\",\"rate\":1}"), "escaped duplicate BitPay self");
+  // Match the live CI alarm at the exact pxJsonNumber lexical limit.
+  const std::string rate31 = "100000." + std::string(24, '0');
+  const std::string rate32 = rate31 + "0";
+  const std::string self31 = "1." + std::string(29, '0');
+  const std::string self32 = self31 + "0";
+  check(rate31.size()==31 && rate32.size()==32 && self31.size()==31 && self32.size()==32,
+        "exact 31/32 numeric fixtures");
+  std::string quoted31="\""+rate31+"\"", quoted32="\""+rate32+"\"";
+  accepted(pxParseCoinbaseSnapshot,coinbase(-1,0,quoted31.c_str()),"31-char Coinbase rate");
+  refused(pxParseCoinbaseSnapshot,coinbase(-1,0,quoted32.c_str()),"32-char Coinbase rate");
+  accepted(pxParseBitpaySnapshot,bitpay(-1,0,rate31.c_str()),"31-char BitPay rate");
+  refused(pxParseBitpaySnapshot,bitpay(-1,0,rate32.c_str()),"32-char BitPay rate");
+  accepted(pxParseBitpaySnapshot,bitpay(-1,-1,nullptr,-1,self31.c_str()),"31-char BTC self-rate");
+  refused(pxParseBitpaySnapshot,bitpay(-1,-1,nullptr,-1,self32.c_str()),"32-char BTC self-rate");
+  refused(pxParseCoinbaseSnapshot,coinbase(-1,0,"\"999999999999.999999999\""),"Coinbase binary64 rounds up to excluded ceiling");
+  refused(pxParseBitpaySnapshot,bitpay(-1,0,"999999999999.999999999"),"BitPay binary64 rounds up to excluded ceiling");
   // 999999999999 is BELOW the bound, including after float rounding (the
   // nearest float to 1e12 is slightly below it). Do not reject valid rates
   // merely because they print as 1e12 at limited precision.

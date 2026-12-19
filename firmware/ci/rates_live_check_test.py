@@ -85,4 +85,43 @@ for source,target in ((b'"BTC", "rate": 1',b'"BTC", "rate": 2'),
 refuse(lambda:live.assess(padded(1000),16384,"bitpay"),"BODY_INVALID:")
 with patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],63,b"200",b"")):
     refuse(lambda:live.fetch(16384,"bitpay"),"CAP_EXCEEDED:")
+# The alarm must preserve the lexical limit used by pxJsonNumber(), not
+# normalize long JSON numbers through Decimal/int before checking it.
+rate31="100000."+"0"*24
+rate32=rate31+"0"
+self31="1."+"0"*29
+self32=self31+"0"
+check(len(rate31)==31 and len(rate32)==32 and len(self31)==31 and len(self32)==32,
+      "exact numeric token boundary fixtures")
+for provider,ceiling in (("coinbase",32768),("bitpay",16384)):
+    def body_with(token):
+        if provider=="coinbase":
+            return padded(1000).replace(b'"USD": "100000.00"',
+                                       ('"USD": '+json.dumps(token)).encode())
+        return bitpay().replace(b'"USD", "rate": 100000.0',
+                                ('"USD", "rate": '+token).encode())
+    check(live.assess(body_with(rate31),ceiling,provider).startswith("OK:"),
+          provider+" accepts exactly 31 numeric characters")
+    refuse(lambda:live.assess(body_with(rate32),ceiling,provider),"BODY_INVALID:")
+    refuse(lambda:live.assess(body_with("1e-100"),ceiling,provider),"BODY_INVALID:")
+    # strtod rounds this to the excluded 1e12 boundary, despite an exact
+    # decimal comparison saying it is smaller. Firmware judges binary64.
+    refuse(lambda:live.assess(body_with("999999999999.999999999"),ceiling,provider),"BODY_INVALID:")
+    check(live.assess(body_with("999999999999"),ceiling,provider).startswith("OK:"),
+          provider+" keeps valid value just under bound")
+for token,ok in ((self31,True),(self32,False)):
+    body=bitpay().replace(b'"BTC", "rate": 1}',('"BTC", "rate": '+token+'}').encode())
+    if ok:
+        check(live.assess(body,16384,"bitpay").startswith("OK:"),"31-character BTC self-rate accepted")
+    else:
+        refuse(lambda:live.assess(body,16384,"bitpay"),"BODY_INVALID:")
+# Required-entry limits must not reject long unrelated Coinbase strings.
+unknown=padded(1000).replace(b'"USD": "100000.00"',
+                          b'"USD": "100000.00", "OOKI": "2600000000000000.123456789012345678"')
+check(live.assess(unknown,32768).startswith("OK:"),"unrelated long Coinbase string preserved")
+# json.loads decodes escapes before Coinbase's string-number length check,
+# matching the firmware rather than imposing a raw JSON-string length cap.
+escaped=padded(1000).replace(b'"USD": "100000.00"',
+                          b'"USD": "1\\u0030\\u0030\\u0030\\u0030\\u0030"')
+check(live.assess(escaped,32768).startswith("OK:"),"decoded Coinbase string length")
 print(f"rates_live_check_test: {checks} checks passed (offline)")
