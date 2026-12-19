@@ -12706,6 +12706,18 @@ public:
 
   // ---------------- buttons ----------------
   void handleButtonPress() override {
+    // Watchy calls this only on a deep-sleep EXT1 wake, and a deep-sleep wake
+    // keeps RTC memory: after any other reset esp_sleep_get_wakeup_cause()
+    // is UNDEFINED and the library takes its reset path, whose draw reads
+    // the rest from flash (IDF v4.4.7 sleep_modes.c:1271-1275, the core
+    // 2.0.17's). Should a press ever arrive on a run that began with a
+    // reset, RTC has lost the rest and the cell is unread: take the reset's
+    // own path, the draw and its check, not the press (Lead, 1449063).
+    if (esp_reset_reason() != ESP_RST_DEEPSLEEP) {
+      RTC.read(currentTime);
+      showWatchFace(false);
+      return;
+    }
     sanitizeState();
     if (shipMode) {
       // a knock in the box wakes the chip; only a 3 s hold wakes the watch

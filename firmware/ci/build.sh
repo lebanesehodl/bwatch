@@ -92,6 +92,10 @@ python3 "$here/fast_loop_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
 # run draws, buzzes, writes and starts, and that a rest ends it asleep
 python3 "$here/rest_boot_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
   "$watchy" "$tmp/rest_boot" "$cxx"
+# and a press through the library's own EXT1 dispatch into the real handler:
+# after a reset, and forced onto a run that began with one
+python3 "$here/rest_ext1_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$watchy" "$tmp/rest_ext1" "$cxx"
 
 arduino-cli compile \
   --fqbn "$FQBN" \

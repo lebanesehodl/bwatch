@@ -60,6 +60,9 @@ struct Display { void setFullWindow(){} void fillScreen(int){} void setFont(int*
 struct WiFiType { void mode(int){} } WiFi;
 struct SerialType { void println(const char*){} } Serial;
 static int FreeMonoBold9pt7b;
+enum { ESP_RST_DEEPSLEEP = 8 };            // a button wake is a deep-sleep wake
+static int resetReason = ESP_RST_DEEPSLEEP;
+int esp_reset_reason() { return resetReason; }
 struct Watch {
   uint8_t resting = RESTING_NO, coldLowVolt = 0;
   uint8_t flash = RESTING_NO; int flashWrites = 0; bool flashFails = false;
