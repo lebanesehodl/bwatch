@@ -403,13 +403,28 @@ footer a{color:var(--ink)}
         out of the box.</p>
         <p>TARGET and 24H also put a card on the glass, and the bell beside the corner tag shows
         that one is armed. STEP has no card and never lights the bell.</p>
-        <p><b>When they are checked.</b> Only when a fresh Coinbase price in dollars has just
+        <p><b>When they are checked.</b> Only when a fresh price in dollars has just
         arrived. An old price, a failed fetch or a price in another currency is never checked.
         On the wrist that means each fetch: about every fifteen minutes on Live, thirty on
         Balanced, sixty on Saver, and no more often than every forty-five once the watch has
         been still a while. Routine fetching pauses in rest and night hours, and in the cold, so
         routine checks pause too. A press wakes the watch. Hold UP and it fetches anyway. Docked and fully charged,
         a price comes every minute. While it is still charging, every five.</p>
+        <p><b>Where the price comes from.</b> Coinbase first, on every fetch. If Coinbase gives no
+        usable answer, the watch asks BitPay once and counts that price as fetched at the moment
+        it arrived, because BitPay's answer carries no time of its own. BitPay publishes
+        payment rates, built from exchange bids and adjusted for volatility and currency
+        conversion, so its price can differ from Coinbase's. A switch between the two can ring
+        TARGET or buzz STEP with no move in the market.</p>
+        <p>Each of the two sees the watch's public IP address and one fixed request for bitcoin's
+        rates. Neither is sent your wallet, its addresses or its extended public key. On a restart
+        the sync screen names the provider being tried and the one that answered. When the
+        provider, currency and price together are too long for the line, it shows the provider
+        alone.</p>
+        <p>A BitPay price has no day-ago reference. After one, 24H reads
+        <span class="mono">--</span> and its alert waits. It resumes only when a fresh Coinbase
+        price can be paired with a valid Coinbase day-ago reference. The next fetch tries
+        Coinbase first again.</p>
         <p>Settings survive deep sleep and an update flash. A full flash erases them, by
         design.</p>
       </div>
@@ -459,7 +474,17 @@ footer a{color:var(--ink)}
     <div class="state"><b>DOCK</b><span>On the charger and streaming in real time.</span></div>
     <div class="state"><b>CHG</b><span>Charging, and asleep on purpose so it fills faster.</span></div>
     <div class="state"><b>TRVL</b><span>Nothing on screen is now. See chapter 05.</span></div>
-    <div class="state"><b>DEMO</b><span>No data yet. Set up WiFi.</span></div>
+    <div class="state"><b>NO PRICE</b><span>This face shows a price, and none has arrived.</span></div>
+    <div class="state"><b>NO DATA</b><span>No data for this face yet.</span></div>
+  </div>
+
+  <div class="note">
+    <div class="eyebrow">What the tag describes</div>
+    <p>The tag describes the data the face on screen uses. HGT, MEM, SUP and HLV age with the
+    block height, so a price outage does not change them. FEE and WAL show neither LIVE nor
+    OLD: the watch does not time those feeds separately, so the space stays empty rather than
+    claim an age. On price readouts, <span class="mono">----</span> means no usable value, not
+    a price of zero.</p>
   </div>
 
   <div class="note">

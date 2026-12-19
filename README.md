@@ -84,8 +84,9 @@ Two rules run through the firmware and are worth knowing before changing it.
 **Never show a number you cannot defend.** Block height is the fetched height
 until that data has gone stale. Then the face can switch to
 dead reckoning and says so — `EST +36 BLK +/-6` — rather than presenting a guess as a
-reading. The corner tag carries the age of everything on screen, so individual
-readouts do not each need their own disclaimer.
+reading. The corner tag gives the age of the data a face uses, where the watch keeps a
+clock for it. Where it keeps none, as on FEE and WAL, the tag is left empty rather than
+claim an age. Chapter 04 of the manual has the states.
 
 **One fact, one place.** Most bugs in this build came from the same quantity living in
 two places: the dial stop count, the DOWN handler, the LIVE/OLD threshold, the width
