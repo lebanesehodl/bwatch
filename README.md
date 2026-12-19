@@ -66,11 +66,12 @@ vendored.
 
 | Step | Where |
 |---|---|
-| Charge to full | Plug in. Below 95% the watch declines the live dock and sleeps so the cell fills. |
+| Charge to full | Plug in. The watch sleeps so the cell fills. DOCK opens on its own only when the charger reports it has finished; to open it sooner, press DOWN on the charging screen, or plug in and hold a button until the screen has redrawn. |
+| Out of charge | CHARGE TO RESUME holds until USB through voltage rebound and ordinary restarts with intact, readable settings. Update flash preserves the marker; full flash erases settings. See the manual, chapter 06. |
 | WiFi | MENU → Setup WiFi. Holds three networks — add a phone hotspot as one if you'd like. |
 | Wallet | MENU → Setup Wallet. Paste a **zpub**, never a seed. |
 | Timezone | MENU → Set Timezone. |
-| Battery | Fully charged, open About and **hold UP**. Each board learns its own full-charge reading. |
+| Battery | Once the charger has reported FULL, open About and **hold UP**. Each board learns its own full-charge reading. If the watch only ever shows USB, skip this. |
 
 iPhone hotspots default to 5 GHz; the watch is 2.4 GHz only, so turn on *Maximize
 Compatibility* or it will never see the network.
