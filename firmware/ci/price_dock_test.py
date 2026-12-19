@@ -16,11 +16,11 @@ What it holds (Lead's rulings, Dec 19):
     until the next full fetch;
   - a cold dock (no price yet) gets one from a light poll (haveData);
   - the tag: HGT, MEM, SUP and HLV keep their height's age (NO DATA with no
-    height); FEE and WAL the older of the tip's and the price's ages, never
-    NO PRICE; MKT and BSK their own fiatTag() first; PRC, SAT and CAP say
-    NO PRICE (chain data came) or NO DATA (nothing did) when there is no
-    price; a fee request failing while tip and price answer still reads
-    LIVE on FEE (pinned: no fee stamp exists);
+    height); FEE and WAL have no freshness tag because neither retained
+    clock measures those feeds; MKT and BSK use fiatTag() first. CAP says
+    NO PRICE without a price, NO DATA with price but no fetched height,
+    otherwise uses the older input age. PRC/SAT retain NO PRICE with chain
+    data, NO DATA when neither source has answered;
     SCAN, PRTL, TRVL, FTCH, DOCK, HOT and the charge tags still outrank it.
 
 usage: price_dock_test.py <sketch.ino> <sketch dir> <work dir>
@@ -113,6 +113,9 @@ bool forceFetch = false, dockNetDown = false, inDocked = false, haveData = false
 bool walletScanArmed = false, captivePortal = false, travelActive = false, fetchPending = false;
 int dispMode = M_PRICE, tempMode = TEMP_OK, chargeNow = 0;
 long blockHeight = 0;
+// A positive model must not substitute for an actually fetched height in
+// CAP's availability gate. The production tag must use blockHeight itself.
+long estHeight() { return blockHeight + 42; }
 float fxRate[NUM_CUR] = {};
 int chargeState() { return chargeNow; }
 #include <cmath>
@@ -261,7 +264,9 @@ int main() {
     {"CAP, both fresh", M_MCAP, true, 900000, 1999, 1995, "LIVE"},
     {"PRC, no price, chain data", M_PRICE, false, 900000, 1995, 0, "NO PRICE"},
     {"SAT, no price, chain data", M_SATS, false, 900000, 1995, 0, "NO PRICE"},
-    {"CAP, nothing fetched", M_MCAP, false, 0, 0, 0, "NO DATA"},
+    {"CAP, neither price nor height: missing price wins", M_MCAP, false, 0, 0, 0, "NO PRICE"},
+    {"PRC, nothing fetched", M_PRICE, false, 0, 0, 0, "NO DATA"},
+    {"SAT, nothing fetched", M_SATS, false, 0, 0, 0, "NO DATA"},
     {"FEE, price and tip fresh: blank, no age claim", M_FEES, true, 900000, 1999, 1999, ""},
     {"FEE, no price, live tip: blank", M_FEES, false, 900000, 1995, 0, ""},
     {"FEE, nothing fetched: blank (never NO DATA/NO PRICE)", M_FEES, false, 0, 0, 0, ""},

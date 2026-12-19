@@ -9072,6 +9072,8 @@ public:
     // number is a price (Voice's words, pending its final copy). Was DEMO,
     // the demo wallet's word too. A height face never says NO PRICE; with no
     // height at all it has no data.
+    // CAP's missing-price state wins even when height is also absent.
+    else if (capFace && !haveData) strcpy(tag, "NO PRICE");
     else if (!haveData && !heightFace)
       strcpy(tag, blockHeight > 0 ? "NO PRICE" : "NO DATA");
     else if ((heightFace || capFace) && blockHeight <= 0) strcpy(tag, "NO DATA");
