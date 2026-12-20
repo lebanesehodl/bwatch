@@ -49,6 +49,15 @@ ino, sketch, work = sys.argv[1:4]
 cxx = sys.argv[4] if len(sys.argv) > 4 else os.environ.get("CXX", "c++")
 src = open(ino).read()
 code = "\n".join(re.sub(r"//.*$", "", l) for l in src.split("\n"))
+
+# Order and slice checks that fail (False), never raise, when a mutant has
+# removed the text they look for: a missing needle is a failed source check.
+def seq(t, *ns):
+    ix = [t.find(n) for n in ns]
+    return all(i >= 0 for i in ix) and ix == sorted(ix)
+def between(t, a, b):
+    i, j = t.find(a), t.find(b)
+    return t[i:j] if 0 <= i <= j else None
 fails = []
 
 
@@ -118,7 +127,7 @@ static(re.search(r"RTC_DATA_ATTR\s+bool\s+prefsLoaded\b", code) is not None and
        re.search(r"RTC_DATA_ATTR\s+bool\s+offlineOn\b", code) is not None,
        "source: offlineOn is cached in RTC memory beside prefsLoaded")
 ss = body("  void sanitizeState() {", code)
-static("offlineOn = false;" in ss and ss.index("offlineOn = false;") < ss.index("prefsLoaded = false;"),
+static(seq(ss, "offlineOn = false;", "prefsLoaded = false;"),
        "source: a layout reset drops the cache, and loadPrefs() reads flash again")
 dock = [m.start() for m in re.finditer(r"dockedLoop\(\);", code)]
 static(len(dock) == 1 and "!offline()" in code[code.rindex("if (", 0, dock[0]) - 60:dock[0]],
@@ -138,11 +147,11 @@ static(re.search(r"walletScanArmed && \(!walletScanAsked \|\| offline\(\)\) &&\s
 static(re.search(r"\(forceFetch \|\| \(\(timerWake \|\| inDocked \|\| walletDwell\) && !radioBackedOff\(\)", code) is not None,
        "source: the timer, dock and dwell sweeps wait on radioBackedOff()")
 ntp = body("  void mySyncNTP() {", code)
-static("if (offline()) {" in ntp and ntp.index("if (offline()) {") < ntp.index("myConnectWiFi()"),
+static(seq(ntp, "if (offline()) {", "myConnectWiFi()"),
        "source: Sync NTP refuses while OFFLINE, before any join")
 sw = body("  void mySetupWifi() {", code)
-static(sw.index("offlineTry = true;") < sw.index("myConnectWiFi()") and
-       sw.count("offlineTry = false;") == 1 and sw.index("offlineTry = false;") > sw.rindex("runPortal("),
+static(seq(sw, "offlineTry = true;", "myConnectWiFi()") and sw.rfind("runPortal(") >= 0 and
+       sw.count("offlineTry = false;") == 1 and sw.find("offlineTry = false;") > sw.rfind("runPortal("),
        "source: Setup WiFi is the one try, and ends it")
 static(sw.count("offlineLeave(false)") == 1, "source: a network joined in Setup WiFi ends OFFLINE")
 fs = body("  void firstStartWifi() {", code)
@@ -165,13 +174,13 @@ static("const float usd = fxRate[0] > 0 ? fxRate[0] : (curIdx == 0 ? btcPrice : 
        '"LAST USD PRICE SEEN: %s"' in code and "CUR_CODES[curIdx < NUM_CUR ? curIdx : 0], g" not in body("  void drawOfflineFace(const char *tag, long offAge) {", code),
        "source: the summary's last price is USD, whatever the face currency")
 fa = body("  bool fetchAll() {", code)
-static(fa.index('fastFee = doc["fastestFee"]') < fa.index('if (doc["fastestFee"].is<float>()) offlineFeeHeard();') < fa.index("const char *tips[2]")
-       and fa.index("if (h >= 100000) {") < fa.index("tipAnswered(h);") < fa.index("retargetCheck(mp, client);") < fa.index("halvingCheck(mp, client);")
-       and "blockHeight = h" not in fa[fa.index("const char *tips[2]"):fa.index("retargetCheck(mp, client);")]
-       and "tipAnswers++" not in fa[fa.index("const char *tips[2]"):fa.index("retargetCheck(mp, client);")],
+tipz = between(fa, "const char *tips[2]", "retargetCheck(mp, client);")
+static(seq(fa, 'fastFee = doc["fastestFee"]', 'if (doc["fastestFee"].is<float>()) offlineFeeHeard();', "const char *tips[2]")
+       and seq(fa, "if (h >= 100000) {", "tipAnswered(h);", "retargetCheck(mp, client);", "halvingCheck(mp, client);")
+       and tipz is not None and "blockHeight = h" not in tipz and "tipAnswers++" not in tipz,
        "source: fetchAll refreshes the fee after its answer and closes the gap with the tip, before the epoch and era checks")
 dl = body("  void dockedLoop() {", code)
-static(dl.index("blockHeight = h; lastHeightWake = wakeMin;") < dl.index("offlineTipHeard();") < dl.index("if (markMoments()) redraw = true;")
+static(seq(dl, "blockHeight = h; lastHeightWake = wakeMin;", "offlineTipHeard();", "if (markMoments()) redraw = true;")
        and "checkAges(offGapNow);" in dl and re.search(r"Serial\.println\(\"\[dock\] fetch FAIL, backing off\"\);\s*\}\s*if \(offGapNow\) \{ checkAges\(true\); offGapNow = false; \}", dl) is not None,
        "source: the dock's own tip closes the gap before its markMoments; its birthdays go quietly then")
 static(code.count("offlineLeave(false)") == 2 and code.count("offlineLeave(true)") == 1 and "offlineLeave();" not in code,
@@ -186,9 +195,10 @@ static(re.search(r"lastHeightWake = wakeMin;\s*tipAnswers\+\+;", code) is not No
 static(re.search(r"if \(!prePaint && dispMode == M_JOE\) \{ fullOnClose\(\); drawJoeFace\(\); return; \}", code)
        is not None, "source: a reconnect that brings JOE back draws JOE, full")
 dl = body("  void dockedLoop() {", code)
-wl = dl[dl.index("while (usbLow < 6) {"):]
-static(wl.index("if (offline()) { dockOffExit = true; break; }") <
-       min(wl.index(x) for x in ["myConnectWiFi()", "http.begin(", "dockPricePoll()", "fetchAll()", "syncNTP()"]),
+wl = dl[dl.find("while (usbLow < 6) {"):] if "while (usbLow < 6) {" in dl else ""
+_ex = wl.find("if (offline()) { dockOffExit = true; break; }")
+_po = [wl.find(x) for x in ["myConnectWiFi()", "http.begin(", "dockPricePoll()", "fetchAll()", "syncNTP()"]]
+static(_ex >= 0 and all(i >= 0 for i in _po) and _ex < min(_po),
        "source: each dock step asks OFFLINE before any join or poll")
 static("if (!dockOffExit) cableGone();" in dl and "dockOffExit = false;" in dl,
        "source: the dock's OFFLINE exit keeps the cable's state (no cableGone())")
@@ -660,6 +670,7 @@ int main() {
     w.blockHeight = 930145; w.curioSeen = 930145; w.retEpoch = 930145 / 2016; w.halvEra = 4;
     w.alarmHeight = 930140; w.trackState = TRACK_ON; w.trackHeight = 930143; w.trackShown = 1;
     w.answersTip = true; w.tipStep = st; w.dispMode = M_HGHT;        // 930135, or 930145 itself
+    w.wakeMin = 2000; w.lastHeightWake = 1500;                       // the held height seen at 1500
     w.offlineAskTry(); w.maybeFetch();
     std::snprintf(l, sizeof l, "reconnect, tip answer %ld against 930145 held: online, height %ld, block/conf cards %d/%d",
                   930145L + st, w.blockHeight, w.cards[EV_BLOCK], w.cards[EV_CONF]);
@@ -669,6 +680,16 @@ int main() {
     else
       check(!w.offline() && w.cards[EV_BLOCK] == 1 && w.cards[EV_CONF] == 1 &&
             offlineFresh(w.offCatchUp, OFF_CU_TIP), l);
+    std::snprintf(l, sizeof l, "...and the held height's date: %s (lastHeightWake %u)",
+                  st < 0 ? "left at 1500, not re-dated by the lower answer" : "now (2000), seen", w.lastHeightWake);
+    check(w.lastHeightWake == (st < 0 ? 1500u : 2000u), l);
+  }
+  { // online: the same rule dates the height (a lagging answer leaves the age it had)
+    flash(OFFLINE_NO); Watch w; netThere = true; wifiStatus = WL_IDLE; w.blockHeight = 930145;
+    w.answersTip = w.answersPrice = true; w.tipStep = -1; w.wakeMin = 2000; w.lastHeightWake = 1500; w.lastFetchMin = 0;
+    wake(w);
+    check(w.fetches == 1 && w.blockHeight == 930145 && w.lastHeightWake == 1500,
+          "online, a lower tip answer: the height held, its date left at 1500");
   }
   // ---- online, nothing owed: the alarms judge as ever (the cached fee included) ----
   { flash(OFFLINE_NO); Watch w; netThere = true; wifiStatus = WL_IDLE; w.blockHeight = 930145;

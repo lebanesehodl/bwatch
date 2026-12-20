@@ -23,6 +23,9 @@ What it holds (A's review of #60, Dec 20):
     on that tip and not the fee alarm on the cached fee; reconciled, the next
     curiosity is a card again. Control: online, the same dock shows 970970
     and judges the cached fee. A lower dock tip certifies nothing;
+  - after a price-only reconnect, a same-height dock tip (no full fetch due)
+    certifies the height: the tip freed, block and confirmation alarms
+    judged, no buzz, no moment scan, the gap's birthdays quiet;
   - OFFLINE when the dock is asked anyway: its own join refuses, nothing
     polls; back online (offlineLeave), the same dock opens and polls again;
   - OFFLINE before the dock is asked: dockedLoop() is never entered (the
@@ -218,7 +221,8 @@ struct Watch {
   bool dockPricePoll() { ++requests; return true; }
   long storeExtras(Stream &) { return blockHeight; }
   bool syncNTP() { ++requests; return true; }
-  bool fetchAll() { ++requests; if (!myConnectWiFi()) return false; return true; }
+  int fulls = 0, buzzes = 0;
+  bool fetchAll() { ++requests; ++fulls; if (!myConnectWiFi()) return false; return true; }
   bool qrOnGlass() { return false; } bool isDemoWallet() { return true; } bool lnSettled() { return false; }
   void drawLnPaid(long) {} void fireEvent(ev_t e, bool = false) { ++cards[e]; evQueue |= e; } void armTracking(const char *) {}
   String walletAddr(int) { return String(""); } void savePrefs() {}
@@ -229,7 +233,7 @@ struct Watch {
   bool menuHoldClean() { return false; }
   void dockMenuSession() { ++menus; if (onMenu) onMenu(*this); }
   void cableGone() { ++cableGones; }
-  void vibMotor(int, int) {}
+  void vibMotor(int, int) { ++buzzes; }
   bool heldFor(int, unsigned long) { return longUp; }
   void buzz(int, int) {}
   void leaveFace(int to) { dispMode = to; }
@@ -312,6 +316,23 @@ int main() {
     std::snprintf(l, sizeof l, "control, online: the dock shows the crossed curiosity 970970 (%d, %ld) and the "
                   "fee alarm judges the cached fee as on ee9058e (%d)", w.cards[EV_CURIO], w.evCurioH, w.cards[EV_FEE]);
     check(w.cards[EV_CURIO] == 1 && w.evCurioH == 970970 && w.cards[EV_FEE] == 1, l);
+  }
+  // ---- A (962077b): after a price-only reconnect, the same height from the dock's poll certifies it ----
+  { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 40; tipNow = 930200;
+    w.blockHeight = 930200; w.curioSeen = 930200; w.lastCurio = 930200; w.buzzBlock = true;
+    w.lastFetchMin = w.wakeMin;                          // the try just fetched: no full fetch due
+    w.offCatchUp = OFF_CU_TIP | OFF_CU_FEE; w.alarmHeight = 930190;
+    w.trackState = TRACK_ON; w.trackHeight = 930198; w.trackShown = 1;   // 3 conf at 930200
+    w.dockedLoop();
+    std::snprintf(l, sizeof l, "same-height dock tip after a price-only reconnect, no full fetch (%d): the tip "
+                  "no longer owed, block and confirmation alarms judged (%d/%d), the fee still owed",
+                  w.fulls, w.cards[EV_BLOCK], w.cards[EV_CONF]);
+    check(w.fulls == 0 && offlineFresh(w.offCatchUp, OFF_CU_TIP) && !offlineFresh(w.offCatchUp, OFF_CU_FEE) &&
+          w.cards[EV_BLOCK] == 1 && w.cards[EV_CONF] == 1, l);
+    std::snprintf(l, sizeof l, "...and it is no new block: height %ld, no buzz (%d), no moment scan, the gap's "
+                  "birthdays quiet (%d calls)", w.blockHeight, w.buzzes, w.agesCalls);
+    check(w.blockHeight == 930200 && w.buzzes == 0 && w.cards[EV_CURIO] == 0 && w.agesCalls == 1 &&
+          w.agesQuiet && !w.offGapNow, l);
   }
   // ---- after OFFLINE, a lower dock tip neither moves the height nor certifies it ----
   { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120; tipNow = 930135;

@@ -11,11 +11,14 @@ worktree mixed uncommitted edits into the result). Then, in order, it stops
 at the first that does not hold:
   1. every mutant's text matches exactly once in that commit (exit 2);
   2. the four unmutated controls pass (exit 3);
-  3. every mutant makes its suite fail (exit 1 if any survives).
+  3. every mutant makes its suite fail: a completed run that reports a
+     failed check. A compile error, a traceback (the extractor could not
+     find its text), a timeout or an unexplained exit is INVALID, not a
+     kill, and fails the run like a survivor (exit 1).
 Kinds: path = offline_path_test.py, dock = offline_dock_test.py,
 tag = price_dock_test.py, unit = offline_mode_test.cpp.
 """
-import os, shutil, subprocess, sys, tempfile
+import os, re, shutil, subprocess, sys, tempfile
 INO = "firmware/BitcoinChronograph/BitcoinChronograph.ino"
 HDR = "firmware/BitcoinChronograph/offline_mode.h"
 M = [
@@ -72,14 +75,18 @@ M = [
  ("unit", HDR, "heightAgeMin < OFFLINE_EST_MAX_MIN;", "heightAgeMin <= OFFLINE_EST_MAX_MIN;", "the estimate stops AT the day (summary)"),
  ("path", INO, "heightStaleMinutes() >= OFFLINE_EST_MAX_MIN;", "heightStaleMinutes() > OFFLINE_EST_MAX_MIN;", "the estimate stops AT the day (estHeight)"),
  ("path", INO, "    const float usd = fxRate[0] > 0 ? fxRate[0] : (curIdx == 0 ? btcPrice : 0);", "    const float usd = btcPrice;", "the last price is USD"),
- ("path", INO, "    if (feeOk && feeAlarm > 0 && fastFee > 0) {", "    if (feeAlarm > 0 && fastFee > 0) {", "B: price-only recovery judges no cached fee"),
+ ("path", INO, "    if (feeOk && feeAlarm > 0 && fastFee > 0) {", "    if ((feeOk || true) && feeAlarm > 0 && fastFee > 0) {", "B: price-only recovery judges no cached fee"),
  ("path", INO, "    if (tipOk && alarmHeight > 0 && blockHeight > 0", "    if (alarmHeight > 0 && blockHeight > 0", "B: price-only recovery judges no cached tip (block alarm)"),
  ("path", INO, "    if (tipOk && trackState == TRACK_ON", "    if (trackState == TRACK_ON", "B: price-only recovery judges no cached tip (confirmations)"),
  ("path", INO, "          if (doc[\"fastestFee\"].is<float>()) offlineFeeHeard();   // a fee came\n", "", "fetchAll: a fee answer frees the fee alarm"),
  ("path", INO, "    if (observed) offlineTipHeard();   // after OFFLINE: the gap, seen\n", "", "fetchAll: the tip closes the gap"),
+ ("path", INO, "    if (observed) lastHeightWake = wakeMin;   // height-specific stamp", "    lastHeightWake = wakeMin;   // height-specific stamp", "Bitcoin e673bfc: a lower answer does not re-date the height held"),
+ ("dock", INO, "          if (h >= 100000 && h >= blockHeight) {", "          if (h >= 100000 && h > blockHeight) {", "A 962077b: a same-height dock tip certifies the height"),
+ ("dock", INO, "            } else if (offGapNow) checkAges(true);   // the gap's, quietly\n", "            }\n", "dock: the same-height gap's birthdays, quietly"),
+ ("dock", INO, "            if (newBlock) {\n              if (buzzBlock) vibMotor(75, 4);", "            if (newBlock || true) {\n              if (buzzBlock) vibMotor(75, 4);", "dock: a same-height tip is no new block (no buzz, no moments)"),
  ("path", INO, "    const bool observed = h >= blockHeight;", "    const bool observed = true;", "Bitcoin 962077b: a lower tip certifies nothing"),
  ("path", INO, "    const bool observed = h >= blockHeight;", "    const bool observed = h > blockHeight;", "an equal tip certifies the height held"),
- ("dock", INO, "    if (feeOk && feeAlarm > 0 && fastFee > 0) {", "    if (feeAlarm > 0 && fastFee > 0) {", "dock: no cached fee judged after a price-only reconnect"),
+ ("dock", INO, "    if (feeOk && feeAlarm > 0 && fastFee > 0) {", "    if ((feeOk || true) && feeAlarm > 0 && fastFee > 0) {", "dock: no cached fee judged after a price-only reconnect"),
  ("dock", INO, "    if (tipOk && alarmHeight > 0 && blockHeight > 0", "    if (alarmHeight > 0 && blockHeight > 0", "dock: no cached tip judged (block alarm)"),
  ("path", INO, "    offCatchUp &= (uint8_t)~OFF_CU_TIP;\n", "", "the tip frees the block and confirmation alarms"),
  ("path", INO, "  void offlineFeeHeard() { offCatchUp &= (uint8_t)~OFF_CU_FEE; }", "  void offlineFeeHeard() { }", "the fee answer frees the fee alarm"),
@@ -89,7 +96,7 @@ M = [
  ("path", INO, "        if (offGapNow) { checkAges(true); offGapNow = false; }\n", "", "dock: the gap's birthdays quiet after its fetch"),
  ("dock", INO, "            checkAges(offGapNow);               // and a block birthday", "            checkAges();                        // and a block birthday", "dock: the gap's birthdays quiet"),
  ("path", INO, "      if (dispMode != M_HGHT) leaveFace(M_HGHT);\n      offPrevFace = M_JOE;\n", "", "Setup WiFi on JOE: its fetch runs (on HGT)"),
- ("path", INO, "        if (dispMode == M_HGHT && f < NUM_MODES && faceShown(f)) leaveFace(f);\n", "", "Setup WiFi on JOE: JOE back after the fetch"),
+ ("path", INO, "        if (dispMode == M_HGHT && f < NUM_MODES && faceShown(f)) leaveFace(f);\n", "        if (false && dispMode == M_HGHT && f < NUM_MODES && faceShown(f)) leaveFace(f);\n", "Setup WiFi on JOE: JOE back after the fetch"),
  ("path", INO, "      offCatchUp = OFF_CU_ALL;\n      lastNtpWake = 0;\n", "      offCatchUp = OFF_CU_ALL;\n", "Setup WiFi: the clock re-anchors"),
  ("path", INO, "      forceFetch = true; fetchPending = true;\n    }\n    int f = offPrevFace;", "    }\n    int f = offPrevFace;", "Setup WiFi: the fetch now"),
  ("unit", HDR, "static inline bool offlineFresh(uint8_t owed, uint8_t feed) { return (owed & feed) == 0; }", "static inline bool offlineFresh(uint8_t owed, uint8_t feed) { return owed == 0 || feed == 0; }", "per-feed, not all-or-nothing"),
@@ -99,7 +106,14 @@ M = [
 ]
 
 
+FAILED = re.compile(r"(\d+) checks, ([1-9]\d*) failed|(\d+) source checks failed|^FAIL ", re.M)
+
 def run(kind, root):
+    """pass: the suite completed, no failure. fail: it completed and reported a
+    failed check (a source check or a runtime one). Anything else is INVALID:
+    a compile error, a Python traceback (the extractor could not find what it
+    extracts), a timeout, or a non-zero exit with no failed check reported.
+    An INVALID mutant proves nothing and fails the run (Bitcoin, 962077b)."""
     w = os.path.join(root, "firmware"); s = os.path.join(w, "BitcoinChronograph")
     t = os.path.join(root, "tmp-" + kind)
     if kind in ("path", "dock"):
@@ -109,15 +123,21 @@ def run(kind, root):
     else:
         exe = os.path.join(t, "u"); os.makedirs(t, exist_ok=True)
         r = subprocess.run(["c++", "-std=c++11", "-Wall", "-Wextra", "-Werror", "-I", s,
-                            os.path.join(w, "ci/offline_mode_test.cpp"), "-o", exe], capture_output=True)
-        if r.returncode: return "nobuild"
+                            os.path.join(w, "ci/offline_mode_test.cpp"), "-o", exe], capture_output=True, text=True)
+        if r.returncode: return "invalid:compile", r.stderr
         c = [exe]
     try:
         r = subprocess.run(c, capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
-        return "timeout"
-    if "error:" in r.stdout + r.stderr and "checks" not in r.stdout: return "nobuild"
-    return "fail" if r.returncode else "pass"
+        return "invalid:timeout", ""
+    out = r.stdout + r.stderr
+    if "Traceback (most recent call last)" in out:
+        return ("invalid:compile" if "CalledProcessError" in out else "invalid:traceback"), out
+    if re.search(r"error:", r.stderr) and not FAILED.search(r.stdout):
+        return "invalid:compile", out
+    if r.returncode == 0: return "pass", out
+    if FAILED.search(r.stdout): return "fail", out
+    return "invalid:exit%d" % r.returncode, out
 
 def extract(commit, into):
     os.makedirs(into)
@@ -134,18 +154,25 @@ bad = [(i, why, open(os.path.join(pristine, f)).read().count(a)) for i, (k, f, a
        if open(os.path.join(pristine, f)).read().count(a) != 1]
 for i, why, n in bad: print(f"{i:2} PATTERN MATCHES {n} TIMES: {why}")
 if bad: print(f"{len(bad)} patterns do not match {commit[:7]}: nothing run"); sys.exit(2)
-ctl = {k: run(k, pristine) for k in ("path", "dock", "tag", "unit")}
+ctl = {k: run(k, pristine)[0] for k in ("path", "dock", "tag", "unit")}
 print("unmutated:", ctl)
 if any(v != "pass" for v in ctl.values()): print("an unmutated control does not pass: nothing run"); sys.exit(3)
-killed = 0
+killed, survived, invalid = 0, [], []
 for i, (kind, f, a, b, why) in enumerate(M):
     root = os.path.join(tmp, "m%02d" % i)
     shutil.copytree(pristine, root, ignore=shutil.ignore_patterns("tmp-*"))
     p = os.path.join(root, f); s = open(p).read()
     open(p, "w").write(s.replace(a, b))
-    r = run(kind, root); ok = r == "fail"; killed += ok
-    print(f"{i:2} {kind:4} {r:7} {'KILLED' if ok else 'SURVIVED'}  {why}", flush=True)
+    r, out = run(kind, root)
+    if r == "fail": killed += 1; verdict = "KILLED"
+    elif r == "pass": survived.append(i); verdict = "SURVIVED"
+    else:
+        invalid.append(i); verdict = "INVALID"
+        last = [l for l in out.splitlines() if "error" in l.lower() or "Error" in l][-1:]
+        if last: verdict += "  (" + last[0].strip()[:120] + ")"
+    print(f"{i:2} {kind:4} {r:16} {verdict}  {why}", flush=True)
     shutil.rmtree(root, ignore_errors=True)
 shutil.rmtree(tmp, ignore_errors=True)
-print(f"{killed}/{len(M)} killed at {commit[:7]}")
+print(f"{killed} killed by a completed failing test, {len(survived)} survived, {len(invalid)} invalid, "
+      f"of {len(M)} at {commit[:7]}")
 sys.exit(0 if killed == len(M) else 1)

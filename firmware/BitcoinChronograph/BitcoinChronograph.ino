@@ -2803,14 +2803,16 @@ public:
     return true;
   }
   // A tip answer in fetchAll (sane already). The height only moves forward.
-  // After OFFLINE only an answer at or above the height held is a fresh
-  // observation of it: a lower one (a lagging server) is heard, and ends a
-  // try, but does not certify the higher cached height for the block and
-  // confirmation alarms (Bitcoin, 962077b). Equal: it does.
+  // Only an answer at or above the height held is an observation of it (the
+  // dock's own poll keeps the same rule): it dates the height now, and after
+  // OFFLINE it closes the gap and frees the block and confirmation alarms.
+  // A lower one (a lagging server) is heard, and ends a try, but neither
+  // re-dates nor certifies the higher height it did not see (Bitcoin,
+  // 962077b and e673bfc); the sync screen's tip line then says NO ANSWER.
   void tipAnswered(long h) {
     const bool observed = h >= blockHeight;
     if (h > blockHeight) blockHeight = h;
-    lastHeightWake = wakeMin;          // height-specific stamp
+    if (observed) lastHeightWake = wakeMin;   // height-specific stamp
     tipAnswers++;                      // OFFLINE's try: a tip came
     if (observed) offlineTipHeard();   // after OFFLINE: the gap, seen
   }
@@ -14259,18 +14261,26 @@ public:
         HTTPClient http; http.setConnectTimeout(4000);
         if (http.begin(c, TIP_URL) && http.GET() == 200) {
           long h = http.getString().toInt();
-          if (h >= 100000 && h > blockHeight) {
-            blockHeight = h; lastHeightWake = wakeMin;
+          // the height held or a newer one: an observation of it. After
+          // OFFLINE even the same height closes the gap and frees the block
+          // and confirmation alarms (A, 962077b); a lower one certifies
+          // nothing (tipAnswered's rule). Only a new block moves the height,
+          // buzzes and looks for moments
+          if (h >= 100000 && h >= blockHeight) {
+            const bool newBlock = h > blockHeight;
+            if (newBlock) { blockHeight = h; lastHeightWake = wakeMin; }
             offlineTipHeard();                  // after OFFLINE: the gap, seen
-            if (buzzBlock) vibMotor(75, 4);
-            Serial.printf("[dock] block %ld\n", h);
-            if (markMoments()) redraw = true;   // a curiosity, here too
-            checkAges(offGapNow);               // and a block birthday
+            if (newBlock) {
+              if (buzzBlock) vibMotor(75, 4);
+              Serial.printf("[dock] block %ld\n", h);
+              if (markMoments()) redraw = true;   // a curiosity, here too
+              checkAges(offGapNow);               // and a block birthday
+              extrasWant = true;     // fetch reward/miner AFTER the
+              lastExtrasTry = 0;     // extras indexer catches up — an
+                                     // instant fetch reads block N-1
+              redraw = true;
+            } else if (offGapNow) checkAges(true);   // the gap's, quietly
             offGapNow = false;
-            extrasWant = true;     // fetch reward/miner AFTER the
-            lastExtrasTry = 0;     // extras indexer catches up — an
-                                   // instant fetch reads block N-1
-            redraw = true;
           }
         }
         http.end();
