@@ -1868,11 +1868,8 @@ public:
         if (!mpGet(mp, client, tips[i], body)) continue;
         long h = body.toInt();
         if (h >= 100000) {                        // sanity: a real height
-          if (h > blockHeight) blockHeight = h;   // only moves forward
-          lastHeightWake = wakeMin;               // height-specific stamp
-          tipAnswers++;                           // OFFLINE's try: a tip came
-          offlineTipHeard();                      // after OFFLINE: the gap, seen
-          break;                                  // (before the epoch and era)
+          tipAnswered(h);                         // before the epoch and era
+          break;
         }
       }
       retargetCheck(mp, client);                  // an epoch ended?
@@ -2804,6 +2801,18 @@ public:
     offGapNow = true;
     Serial.println("[off] catch-up: the gap's moments marked seen");
     return true;
+  }
+  // A tip answer in fetchAll (sane already). The height only moves forward.
+  // After OFFLINE only an answer at or above the height held is a fresh
+  // observation of it: a lower one (a lagging server) is heard, and ends a
+  // try, but does not certify the higher cached height for the block and
+  // confirmation alarms (Bitcoin, 962077b). Equal: it does.
+  void tipAnswered(long h) {
+    const bool observed = h >= blockHeight;
+    if (h > blockHeight) blockHeight = h;
+    lastHeightWake = wakeMin;          // height-specific stamp
+    tipAnswers++;                      // OFFLINE's try: a tip came
+    if (observed) offlineTipHeard();   // after OFFLINE: the gap, seen
   }
   // After OFFLINE, the first fee answer (fetchAll): the fee alarm may judge.
   void offlineFeeHeard() { offCatchUp &= (uint8_t)~OFF_CU_FEE; }

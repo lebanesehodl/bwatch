@@ -17,8 +17,12 @@ What it holds (A's review of #60, Dec 20):
     watchdog cannot rejoin on the try and resume the polls while OFFLINE
     (520d2ec could);
   - with the cable pulled, the dock still ends as it always has (cableGone);
-  - after a price-only reconnect (the tip still owed), the dock's own tip
-    poll closes the gap before its markMoments, quietly;
+  - after a price-only reconnect (the tip and fee still owed), the dock's own
+    tip 970969 -> 970972 closes the gap before the real markMoments: no card
+    for 970970, birthdays quiet; the real checkAlarms judges the block alarm
+    on that tip and not the fee alarm on the cached fee; reconciled, the next
+    curiosity is a card again. Control: online, the same dock shows 970970
+    and judges the cached fee. A lower dock tip certifies nothing;
   - OFFLINE when the dock is asked anyway: its own join refuses, nothing
     polls; back online (offlineLeave), the same dock opens and polls again;
   - OFFLINE before the dock is asked: dockedLoop() is never entered (the
@@ -76,7 +80,8 @@ static("!inDocked && guiState == WATCHFACE_STATE && !offline()" in tail,
 methods = "\n".join(body(s) for s in [
     "  bool loadOffline() {", "  bool storeOffline(bool on) {", "  bool offline() {",
     "  bool offlineEnter() {", "  void offlineLeave(bool fetched) {", "  void offlineAskTry() {", "  bool myConnectWiFi() {",
-    "  bool offlineTipHeard() {", "  void upPressed() {", "  void dockedLoop() {"])
+    "  bool offlineTipHeard() {", "  void upPressed() {", "  void dockedLoop() {",
+    "  bool markMoments() {", "  const char *curiosity(long h) {", "  bool checkAlarms() {"])
 methods = re.search(r"  static const int N_SUPMS = \d+;", src).group(0) + "\n" + methods   # the sketch's own
 
 cpp = r'''
@@ -116,6 +121,8 @@ struct SerialT { void begin(int) {} void println(const char *) {} void printf(co
 // the script: time, the cable and the buttons
 static unsigned long ms = 0;
 static int step = 0;                         // dock steps seen (each reads the cable)
+enum { TRACK_NONE = 0, TRACK_RESOLVE = 1, TRACK_ON = 2 };   // the sketch's
+static long tipNow = 930200;                 // what the dock's tip poll answers
 static int pullAt = 1 << 30;                 // the step at which the cable goes
 static std::map<int, int> pressAt;           // step -> pin held for that step
 static int requests = 0, requestsAtEntry = -1, radioStarts = 0;
@@ -134,7 +141,7 @@ void btStop() {}
 struct String {
   std::string s; String(const char *c = "") : s(c) {} String(const std::string &x) : s(x) {}
   String operator+(const String &o) const { return String(s + o.s); }
-  int toInt() const { return 930200; } size_t length() const { return s.size(); }
+  int toInt() const { return (int)tipNow; } size_t length() const { return s.size(); }
   const char *c_str() const { return s.c_str(); }
 };
 String operator+(const char *a, const String &b) { return String(std::string(a) + b.s); }
@@ -174,7 +181,13 @@ struct RTCT { void read(Time &t) { t.Minute = (int)((ms / 60000) % 60); } } RTC;
 
 struct Watch {
   bool prefsLoaded = false, offlineOn = false, offGapNow = false; uint8_t offCatchUp = 0;
-  long curioSeen = 930145, retEpoch = 930145 / 2016, halvEra = 4, curioAtMoments = -1; uint32_t retStartT = 0;
+  long curioSeen = 930145, retEpoch = 930145 / 2016, halvEra = 4, lastCurio = 930145, evCurioH = 0; uint32_t retStartT = 0;
+  bool travelActive = false, eventOnGlass = false; std::map<int, int> cards;
+  long alarmHeight = 0, evBlockH = 0, trackHeight = 0, evConfBlock = 0; long long trackSats = 0, evConfSats = 0;
+  float fastFee = 0, evFee = 0; uint16_t feeAlarm = 0, evFeeAt = 0; bool feeArmed = false;
+  uint8_t trackState = 0, trackShown = 0, evConfN = 0; char trackTxid[65] = "", lastDoneTx[9] = "";
+  int supMsAt(long) { return -1; }
+  void supplyScreen(int) {} void curiosityScreen(long, const char *) {} void halvingScreen() {} void retargetScreen() {}
   bool retPending = false, halvPending = false, sawMillion = false, agesQuiet = false; int supMsDone = 0, agesCalls = 0;
   long supMsHeight(int) { return 999999999L; }
   int8_t offPrevFace = -1;
@@ -201,14 +214,13 @@ struct Watch {
   float batteryVolts() { return 4.1f; } float getBatteryVoltage() { return 4.1f; } float batteryPct() { return 0.9f; }
   void partialRefresh() {} void displayFull() {} void offIfFull() {}
   void saveNetwork(String, String) {} void rememberAp() {}
-  bool markMoments() { curioAtMoments = curioSeen; return false; }
-  void checkAges(bool quiet = false) { ++agesCalls; agesQuiet = quiet; } bool checkAlarms() { return false; }
+  void checkAges(bool quiet = false) { ++agesCalls; agesQuiet = quiet; }
   bool dockPricePoll() { ++requests; return true; }
   long storeExtras(Stream &) { return blockHeight; }
   bool syncNTP() { ++requests; return true; }
   bool fetchAll() { ++requests; if (!myConnectWiFi()) return false; return true; }
   bool qrOnGlass() { return false; } bool isDemoWallet() { return true; } bool lnSettled() { return false; }
-  void drawLnPaid(long) {} void fireEvent(ev_t, bool = false) {} void armTracking(const char *) {}
+  void drawLnPaid(long) {} void fireEvent(ev_t e, bool = false) { ++cards[e]; evQueue |= e; } void armTracking(const char *) {}
   String walletAddr(int) { return String(""); } void savePrefs() {}
   int pressedNow() { return -1; } bool eventPress(int) { return false; }
   void drawWatchFace() { ++faces; }
@@ -270,15 +282,45 @@ int main() {
                   requests);
     check(requests > 0 && !w.inDocked && w.cableGones == 1 && !w.offline(), l);
   }
-  // ---- a price-only reconnect, then the dock: its own tip closes the gap first ----
-  { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120;
+  // ---- Bitcoin (c1f66e6): a price-only reconnect, then the dock, 970969 -> 970972, the real markMoments ----
+  { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120; tipNow = 970972;
+    w.blockHeight = 970969; w.curioSeen = 970969; w.lastCurio = 970969;
     w.offCatchUp = OFF_CU_TIP | OFF_CU_FEE;              // what a price-only try leaves owed
-    w.dockedLoop();                                      // its tip poll answers 930200
-    std::snprintf(l, sizeof l, "price-only reconnect, then the dock: its tip closes the gap before markMoments "
-                  "(curioSeen %ld there), birthdays quiet, the fee still owed", w.curioAtMoments);
-    check(w.curioAtMoments == 930200 && w.agesCalls >= 1 && w.agesQuiet &&
-          w.offCatchUp == OFF_CU_FEE && w.blockHeight == 930200, l);
+    w.feeAlarm = 2; w.feeArmed = true; w.fastFee = 1;     // a cached fee under its alarm
+    w.alarmHeight = 970971;                              // a block alarm the fresh tip passes
+    w.dockedLoop();
+    std::snprintf(l, sizeof l, "price-only reconnect, then the dock (tip %ld): no curiosity card for 970970 (%d), "
+                  "the tip no longer owed, birthdays quiet", w.blockHeight, w.cards[EV_CURIO]);
+    check(w.blockHeight == 970972 && w.cards[EV_CURIO] == 0 && w.curioSeen == 970972 &&
+          offlineFresh(w.offCatchUp, OFF_CU_TIP) && w.agesCalls >= 1 && w.agesQuiet, l);
+    std::snprintf(l, sizeof l, "...the dock's alarms: the fresh tip judges the block alarm (%d), the cached fee "
+                  "does not judge the fee alarm (%d, still owed)", w.cards[EV_BLOCK], w.cards[EV_FEE]);
+    check(w.cards[EV_BLOCK] == 1 && w.cards[EV_FEE] == 0 && !offlineFresh(w.offCatchUp, OFF_CU_FEE), l);
+    // reconciled: the dock again, a new curiosity above the tip is a card as ever
+    long next = 970973; while (!w.curiosity(next)) next++;
+    fresh(); nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120; tipNow = next; w.evQueue = 0;
+    w.dockedLoop();
+    std::snprintf(l, sizeof l, "...the dock after that, tip %ld: its curiosity is a card again (%d, %ld)",
+                  next, w.cards[EV_CURIO], w.evCurioH);
+    check(w.cards[EV_CURIO] == 1 && w.evCurioH == next, l);
   }
+  // ---- control: online, nothing owed, the same dock reports 970970 ----
+  { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120; tipNow = 970972;
+    w.blockHeight = 970969; w.curioSeen = 970969; w.lastCurio = 970969;
+    w.feeAlarm = 2; w.feeArmed = true; w.fastFee = 1;
+    w.dockedLoop();
+    std::snprintf(l, sizeof l, "control, online: the dock shows the crossed curiosity 970970 (%d, %ld) and the "
+                  "fee alarm judges the cached fee as on ee9058e (%d)", w.cards[EV_CURIO], w.evCurioH, w.cards[EV_FEE]);
+    check(w.cards[EV_CURIO] == 1 && w.evCurioH == 970970 && w.cards[EV_FEE] == 1, l);
+  }
+  // ---- after OFFLINE, a lower dock tip neither moves the height nor certifies it ----
+  { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120; tipNow = 930135;
+    w.offCatchUp = OFF_CU_TIP | OFF_CU_FEE; w.alarmHeight = 930140;
+    w.dockedLoop();
+    check(w.blockHeight == 930145 && !offlineFresh(w.offCatchUp, OFF_CU_TIP) && w.cards[EV_BLOCK] == 0,
+          "after OFFLINE, a lower dock tip (930135 < 930145): the height held, still owed, no block alarm");
+  }
+  tipNow = 930200;
   // ---- the cable pulled: the dock ends as it always has ----
   { fresh(); Watch w; pullAt = 30; w.dockedLoop();
     check(!w.inDocked && w.cableGones == 1 && !w.offline(), "online, cable pulled: cableGone(), as before");

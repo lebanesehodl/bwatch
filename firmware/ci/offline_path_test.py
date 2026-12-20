@@ -166,7 +166,9 @@ static("const float usd = fxRate[0] > 0 ? fxRate[0] : (curIdx == 0 ? btcPrice : 
        "source: the summary's last price is USD, whatever the face currency")
 fa = body("  bool fetchAll() {", code)
 static(fa.index('fastFee = doc["fastestFee"]') < fa.index('if (doc["fastestFee"].is<float>()) offlineFeeHeard();') < fa.index("const char *tips[2]")
-       and fa.index("tipAnswers++;") < fa.index("offlineTipHeard();") < fa.index("retargetCheck(mp, client);") < fa.index("halvingCheck(mp, client);"),
+       and fa.index("if (h >= 100000) {") < fa.index("tipAnswered(h);") < fa.index("retargetCheck(mp, client);") < fa.index("halvingCheck(mp, client);")
+       and "blockHeight = h" not in fa[fa.index("const char *tips[2]"):fa.index("retargetCheck(mp, client);")]
+       and "tipAnswers++" not in fa[fa.index("const char *tips[2]"):fa.index("retargetCheck(mp, client);")],
        "source: fetchAll refreshes the fee after its answer and closes the gap with the tip, before the epoch and era checks")
 dl = body("  void dockedLoop() {", code)
 static(dl.index("blockHeight = h; lastHeightWake = wakeMin;") < dl.index("offlineTipHeard();") < dl.index("if (markMoments()) redraw = true;")
@@ -200,7 +202,7 @@ static(code.count("- offlineStaleSec();") == 2 and "now -= offlineStaleSec();" i
 methods = "\n".join(body(s) for s in [
     "  bool loadOffline() {", "  bool storeOffline(bool on) {", "  bool offline() {",
     "  bool offlineEnter() {", "  void offlineLeave(bool fetched) {", "  void offlineAskTry() {",
-    "  void offlineCatchUp() {", "  bool offlineTipHeard() {", "  void offlineFeeHeard() {",
+    "  void offlineCatchUp() {", "  bool offlineTipHeard() {", "  void offlineFeeHeard() {", "  void tipAnswered(long h) {",
     "  bool offlineStale() {", "  long offlineStaleSec() {",
     "  bool myConnectWiFi() {", "  void backOffRadio() {", "  bool radioBackedOff() {",
     "  void maybeFetch() {", "  void syncEnd(bool ok, bool reconnect = false) {",
@@ -338,7 +340,7 @@ struct Watch {
     if (!myConnectWiFi()) return false;
     if (answersPrice) haveData = true;               // fetchAll's order: price, fees, tip, epoch, era
     if (answersFee) { fastFee = feeNow; offlineFeeHeard(); }
-    if (answersTip) { blockHeight += tipStep; lastHeightWake = wakeMin; tipAnswers++; offlineTipHeard(); }
+    if (answersTip) tipAnswered(blockHeight + tipStep);   // the sketch's own acceptance
     { long ep = blockHeight / 2016;                  // retargetCheck's gate, as the sketch has it
       if (blockHeight > 0) { if (retEpoch == 0) retEpoch = ep;
         else if (ep > retEpoch && diffCaughtUp) { retEpoch = ep; retPending = true; } } }
@@ -651,6 +653,22 @@ int main() {
     w.answersTip = true; w.tipStep = 1; w.evQueue = 0; wifiStatus = WL_IDLE; w.lastFetchMin = 0; wake(w);
     check(w.cards[EV_BLOCK] == 1 && w.cards[EV_CONF] == 1 && w.cards[EV_AGE] == 0 && w.offCatchUp == 0,
           "...a tip: the block alarm and the confirmations judge it; the gap's birthday stays quiet");
+  }
+  // ---- Bitcoin (962077b): a lower tip answer does not certify the higher height held ----
+  for (int st : {-10, 0}) {
+    flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE;
+    w.blockHeight = 930145; w.curioSeen = 930145; w.retEpoch = 930145 / 2016; w.halvEra = 4;
+    w.alarmHeight = 930140; w.trackState = TRACK_ON; w.trackHeight = 930143; w.trackShown = 1;
+    w.answersTip = true; w.tipStep = st; w.dispMode = M_HGHT;        // 930135, or 930145 itself
+    w.offlineAskTry(); w.maybeFetch();
+    std::snprintf(l, sizeof l, "reconnect, tip answer %ld against 930145 held: online, height %ld, block/conf cards %d/%d",
+                  930145L + st, w.blockHeight, w.cards[EV_BLOCK], w.cards[EV_CONF]);
+    if (st < 0)
+      check(!w.offline() && w.blockHeight == 930145 && w.cards[EV_BLOCK] == 0 && w.cards[EV_CONF] == 0 &&
+            !offlineFresh(w.offCatchUp, OFF_CU_TIP), l);
+    else
+      check(!w.offline() && w.cards[EV_BLOCK] == 1 && w.cards[EV_CONF] == 1 &&
+            offlineFresh(w.offCatchUp, OFF_CU_TIP), l);
   }
   // ---- online, nothing owed: the alarms judge as ever (the cached fee included) ----
   { flash(OFFLINE_NO); Watch w; netThere = true; wifiStatus = WL_IDLE; w.blockHeight = 930145;
