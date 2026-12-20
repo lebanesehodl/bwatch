@@ -55,11 +55,13 @@ int main() {
   check(!offlineEstShown(0, 0), "no block seen: no estimate");
   check(!offlineEstShown(10, -1), "no block (negative): no estimate");
   check(offlineEstShown(0, 930145), "just seen: shown (it is the block seen)");
-  check(offlineEstShown(OFFLINE_EST_MAX_MIN, 930145), "exactly a day: shown");
+  check(offlineEstShown(OFFLINE_EST_MAX_MIN - 1, 930145), "a minute short of a day: shown");
+  check(!offlineEstShown(OFFLINE_EST_MAX_MIN, 930145), "exactly a day: none (the day itself stops it)");
   check(!offlineEstShown(OFFLINE_EST_MAX_MIN + 1, 930145), "a day and a minute: none");
   check(!offlineEstShown(7 * 1440, 930145), "a week: none");
   check(!offlineEstShown(-1, 930145), "a negative age: none");
   check(OFFLINE_EST_MAX_MIN == 1440, "the day is estHeight()'s cap, 1440 min");
+  check(OFF_CU_WALLET != OFF_CU_MOMENTS && (OFF_CU_WALLET & OFF_CU_MOMENTS) == 0, "the catch-up's two parts are separate bits");
 
   { char o[24];
     offlineEstNote(o, sizeof o, 38, 6);  check(!std::strcmp(o, "(+38 BLK +/-6)"), "note: +38 +/-6");

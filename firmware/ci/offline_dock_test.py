@@ -17,6 +17,8 @@ What it holds (A's review of #60, Dec 20):
     watchdog cannot rejoin on the try and resume the polls while OFFLINE
     (520d2ec could);
   - with the cable pulled, the dock still ends as it always has (cableGone);
+  - OFFLINE when the dock is asked anyway: its own join refuses, nothing
+    polls; back online (offlineLeave), the same dock opens and polls again;
   - OFFLINE before the dock is asked: dockedLoop() is never entered (the
     face's gate), so nothing here runs.
 
@@ -71,7 +73,7 @@ static("!inDocked && guiState == WATCHFACE_STATE && !offline()" in tail,
 
 methods = "\n".join(body(s) for s in [
     "  bool loadOffline() {", "  bool storeOffline(bool on) {", "  bool offline() {",
-    "  bool offlineEnter() {", "  void offlineAskTry() {", "  bool myConnectWiFi() {",
+    "  bool offlineEnter() {", "  void offlineLeave() {", "  void offlineAskTry() {", "  bool myConnectWiFi() {",
     "  void upPressed() {", "  void dockedLoop() {"])
 
 cpp = r'''
@@ -168,7 +170,7 @@ struct Time { int Hour = 1, Minute = 0; };
 struct RTCT { void read(Time &t) { t.Minute = (int)((ms / 60000) % 60); } } RTC;
 
 struct Watch {
-  bool prefsLoaded = false, offlineOn = false, offCatchUp = false;
+  bool prefsLoaded = false, offlineOn = false; uint8_t offCatchUp = 0;
   int8_t offPrevFace = -1;
   bool offlineTry = false, inDocked = false, dockNetDown = false, dockAsked = false, plugInNow = false,
        dockOffExit = false, forceFetch = false, fetchPending = false, captivePortal = false,
@@ -215,6 +217,7 @@ struct Watch {
   int nextFace(int f) { return (f + 1) % NUM_MODES; }
   uint32_t walletEveryMin() { return 30; }
   bool chargeCardUp() { return false; }
+  bool faceShown(int) { return true; }
 '''
 
 post = r'''
@@ -247,6 +250,18 @@ int main() {
     check(nvs[OFFLINE_KEY] == OFFLINE_YES && w.offline() && !w.offlineTry,
           "Go Offline in the dock: OFFLINE in flash, and no try was taken from a queued long UP");
     check(w.cableGones == 0, "Go Offline in the dock: the cable's state is left alone (no cableGone())");
+  }
+  // ---- OFFLINE before the dock is asked: its own join refuses, nothing polls ----
+  { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_YES; pullAt = 600;
+    w.dockedLoop();
+    check(!w.inDocked && requests == 0 && radioStarts == 0 && w.cableGones == 0,
+          "OFFLINE, dock asked anyway: no join, no request, the cable's state kept");
+    // ---- back online: the ordinary dock again ----
+    w.offlineLeave(); fresh(); nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120; step = 0;
+    w.dockedLoop();
+    std::snprintf(l, sizeof l, "reconnected: the dock opens and polls as before (%d requests), the cable pulled ends it",
+                  requests);
+    check(requests > 0 && !w.inDocked && w.cableGones == 1 && !w.offline(), l);
   }
   // ---- the cable pulled: the dock ends as it always has ----
   { fresh(); Watch w; pullAt = 30; w.dockedLoop();

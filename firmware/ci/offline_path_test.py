@@ -157,6 +157,16 @@ static(re.search(r"p == MENU_BTN_PIN && heldFor\(MENU_BTN_PIN, 800\)\) \{\s*if \
        is not None, "source: entering takes a MENU hold, and a failed save enters nothing")
 static("rtcMagic" not in body("  bool offlineEnter() {", code), "source: entering touches no RTC layout")
 static(re.search(r"#define RTC_LAYOUT_MAGIC 0xB17C0161\b", code) is not None, "source: rtcMagic 0161 for offlineOn")
+rc = body("  void retargetCheck(HTTPClient &mp, WiFiClientSecure &client) {", code)
+static("if (retEpoch == 0) { retEpoch = ep; return; }" in rc and "if (ep <= retEpoch) return;" in rc and
+       "if (era <= halvEra) return;" in body("  void halvingCheck(HTTPClient &mp, WiFiClientSecure &client) {", code),
+       "source: the retarget and halving checks gate on retEpoch/halvEra (the harness models that gate)")
+static("const float usd = fxRate[0] > 0 ? fxRate[0] : (curIdx == 0 ? btcPrice : 0);" in code and
+       '"LAST USD PRICE SEEN: %s"' in code and "CUR_CODES[curIdx < NUM_CUR ? curIdx : 0], g" not in body("  void drawOfflineFace(const char *tag, long offAge) {", code),
+       "source: the summary's last price is USD, whatever the face currency")
+of = body("  void drawOfflineFace(const char *tag, long offAge) {", code)
+static("} else if (chargeState() != 0) offlineTag(l, sizeof l, offAge);" in of and "drawChargeCard" not in of,
+       "source: on the cable the summary keeps OFF in its top row, and draws no charging card")
 
 
 static(re.search(r"lastHeightWake = wakeMin;\s*tipAnswers\+\+;", code) is not None,
@@ -180,7 +190,7 @@ static(code.count("- offlineStaleSec();") == 2 and "now -= offlineStaleSec();" i
 methods = "\n".join(body(s) for s in [
     "  bool loadOffline() {", "  bool storeOffline(bool on) {", "  bool offline() {",
     "  bool offlineEnter() {", "  void offlineLeave() {", "  void offlineAskTry() {",
-    "  void offlineCatchUp() {", "  bool offlineStale() {", "  long offlineStaleSec() {",
+    "  bool offlineCatchUp(bool tip) {", "  bool offlineStale() {", "  long offlineStaleSec() {",
     "  bool myConnectWiFi() {", "  void backOffRadio() {", "  bool radioBackedOff() {",
     "  void maybeFetch() {", "  void syncEnd(bool ok, bool reconnect = false) {",
     "  void upPressed() {", "  void walletToggleView() {", "  bool chargeCardUp() {",
@@ -274,7 +284,7 @@ struct Display { void display(bool) {} void fillRect(int, int, int, int, int) {}
 
 struct Watch {
   // RTC memory, as a deep-sleep wake keeps it
-  bool prefsLoaded = false, offlineOn = false, offCatchUp = false;
+  bool prefsLoaded = false, offlineOn = false; uint8_t offCatchUp = 0;
   int8_t offPrevFace = -1;
   uint32_t wakeMin = 1000, lastFetchMin = 990, lastHeightWake = 990, failCount = 0, nextTryWake = 0;
   uint32_t travelWake = 0, lastWalletMin = 0, lastNtpWake = 500;
@@ -283,7 +293,8 @@ struct Watch {
        vigilPending = false, walletPeek = false, inVigil = false, feeArmed = true,
        retPending = false, halvPending = false, eventOnGlass = false;
   long blockHeight = 930145, alarmHeight = 0, travelHeight = 0, curioSeen = 930145, lastCurio = 0;
-  long evBlockH = 0, evCurioH = 0, trackHeight = 0, evConfBlock = 0;
+  long evBlockH = 0, evCurioH = 0, trackHeight = 0, evConfBlock = 0, retEpoch = 0, halvEra = 0;
+  uint32_t retStartT = 0;
   float btcPrice = 92840, btcMcapB = 0, fastFee = 12, evFee = 0, avgBlockSec = 600, diffChangeEst = 0;
   uint16_t feeAlarm = 0, evFeeAt = 0;
   int tempMode = TEMP_OK, dispMode = M_PRICE, walletView = 0, scanCancelled = -1;
@@ -306,7 +317,7 @@ struct Watch {
   std::set<long> curious;                // heights curiosity() names
   bool longUp = false, walletSet = true;
   // what the network gives a fetch that got through
-  bool answersPrice = false, answersTip = false, answersWallet = true, gapRecaps = false;
+  bool answersPrice = false, answersTip = false, answersWallet = true, gapRecaps = false, diffCaughtUp = true;
   int tipStep = 3;                       // blocks a tip moves on
 
   void loadPrefs() { if (prefsLoaded) return; prefsLoaded = true; offlineOn = loadOffline(); }
@@ -316,6 +327,9 @@ struct Watch {
     if (answersTip) { blockHeight += tipStep; lastHeightWake = wakeMin; tipAnswers++; }
     if (answersPrice) haveData = true;
     if (gapRecaps) { retPending = true; halvPending = true; }   // the epoch and era checks
+    { long ep = blockHeight / 2016;                  // retargetCheck's gate, as the sketch has it
+      if (blockHeight > 0) { if (retEpoch == 0) retEpoch = ep;
+        else if (ep > retEpoch && diffCaughtUp) { retEpoch = ep; retPending = true; } } }
     return answersPrice;
   }
   bool fetchWallet() { ++sweeps; if (!myConnectWiFi()) return false; return answersWallet; }
@@ -387,7 +401,7 @@ int main() {
   // ---- entering, from every face ----
   for (int f = 0; f < NUM_MODES; f++) {
     flash(-1); nsExists = false; Watch w; w.dispMode = f; radioStarts = 0;
-    w.vigilPending = w.forceFetch = w.fetchPending = w.captivePortal = w.offCatchUp = true;
+    w.vigilPending = w.forceFetch = w.fetchPending = w.captivePortal = true; w.offCatchUp = 3;
     bool ok = !w.offline() && w.offlineEnter();
     std::snprintf(l, sizeof l, "enter from face %d: flash, the summary, the face kept, nothing pending", f);
     check(ok && w.offlineOn && nvs[OFFLINE_KEY] == OFFLINE_YES && w.dispMode == M_HGHT && w.radioBackedOff() &&
@@ -472,7 +486,7 @@ int main() {
       std::snprintf(l, sizeof l, "back online after %s: the wallet swept once, the face back (%d sweeps, face %d)",
                     t.what, w.sweeps, w.dispMode);
       check(w.sweeps == 1 && w.lastWalletMin == w.wakeMin && w.dispMode == M_SATS && w.offPrevFace == -1 &&
-            !w.offCatchUp && !w.walletScanArmed, l);
+            w.offCatchUp == (t.tip ? 0 : OFF_CU_MOMENTS) && !w.walletScanArmed, l);
       std::snprintf(l, sizeof l, "back online after %s: failCount %u", t.what, w.failCount);
       check(t.price ? (w.failCount == 0 && w.lastFetchMin == w.wakeMin) : w.failCount == 1, l);
     } else {
@@ -577,13 +591,60 @@ int main() {
     w.lastHeightWake = w.wakeMin - 360;                    // 6 h
     check(w.estHeight() > 930145 && !w.offlineStale() && w.offlineStaleSec() == 0,
           "OFFLINE 6 h: the estimate (labelled) as before");
+    w.lastHeightWake = w.wakeMin - 1439;
+    check(!w.offlineStale() && w.estHeight() > 930145, "OFFLINE a minute short of a day: the estimate");
     w.lastHeightWake = w.wakeMin - 1440;
-    check(!w.offlineStale(), "OFFLINE exactly a day: still the estimate's day");
+    check(w.offlineStale() && w.estHeight() == 930145, "OFFLINE exactly a day: the block seen (the day stops it)");
     flash(-1); Watch o; o.blockHeight = 930145; o.avgBlockSec = 576; o.wakeMin = 100000;
     o.lastHeightWake = o.wakeMin - 6 * 1440;
     check(o.estHeight() == 930145 + (long)o.blocksForward(1440) && !o.offlineStale(),
           "online day 6 (an outage): the held +24 h estimate, unchanged");
   }
+  // ---- Bitcoin's partial reconnects: a price alone, then the tip ----
+  { flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE;
+    w.blockHeight = 970969; w.curioSeen = 970969; w.retEpoch = 970969 / 2016; w.halvEra = 4;
+    w.curious = {970970, 970971}; w.answersPrice = true; w.answersTip = false; w.dispMode = M_HGHT;
+    w.offlineAskTry(); w.maybeFetch();
+    check(!w.offline() && w.sweeps == 1 && w.offCatchUp == OFF_CU_MOMENTS,
+          "price-only reconnect: online, the wallet swept, the moments still owed");
+    w.answersTip = true; w.tipStep = 3; wifiStatus = WL_IDLE; w.lastFetchMin = 0; wake(w);
+    check(w.cards[EV_CURIO] == 0 && w.offCatchUp == 0 && w.curioSeen == 970972 && w.sweeps == 1,
+          "...the fetch that brings the tip: the gap's curiosities marked seen, no card, no second sweep");
+  }
+  // ---- Bitcoin's delayed retarget: the epoch's data lags the tip ----
+  { flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE;
+    long b = 2016L * 482;                               // a retarget the gap crossed
+    w.blockHeight = b - 5; w.curioSeen = b - 5; w.retEpoch = (b - 5) / 2016; w.halvEra = 4;
+    w.answersPrice = w.answersTip = true; w.tipStep = 10; w.diffCaughtUp = false;   // answer not caught up
+    w.retStartT = 1797000000;                           // the old epoch's start
+    w.offlineAskTry(); w.maybeFetch();
+    check(!w.offline() && w.cards[EV_RETG] == 0 && w.retEpoch == b / 2016 && w.retStartT == 0,
+          "reconnect across a retarget, its data lagging: the epoch taken as seen, no card");
+    w.diffCaughtUp = true; w.tipStep = 1; wifiStatus = WL_IDLE; w.lastFetchMin = 0; wake(w);
+    check(w.cards[EV_RETG] == 0 && !w.retPending, "...and when the data catches up, still no card for it");
+  }
+  // ---- MENU > Reconnect with JOE selected: the try runs, on the summary ----
+  { flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true;
+    w.dispMode = M_JOE; w.offPrevFace = M_JOE;
+    w.offlineAskTry();                                   // the menu's own call
+    check(w.dispMode == M_HGHT, "MENU > Reconnect on JOE: the try runs on the summary");
+    w.maybeFetch();
+    check(w.fetches == 1 && !w.offline() && w.dispMode == M_JOE, "...heard: online, and JOE back");
+  }
+  // ---- back online, the ordinary behaviour is back ----
+  { flash(OFFLINE_YES); Watch w; w.charge = CS_CHARGING; netThere = true; wifiStatus = WL_IDLE;
+    w.answersPrice = true; w.dispMode = M_PRICE;
+    check(!w.chargeCardUp() && w.radioBackedOff(), "OFFLINE on the cable: no card, the radio held");
+    longUp(w);
+    check(!w.offline() && w.chargeCardUp(), "reconnected on the cable: the charging card is back");
+    check(!w.radioBackedOff() && w.failCount == 0, "reconnected: no backoff held");
+    w.feeAlarm = 20; w.feeArmed = true; w.fastFee = 12; w.evQueue = 0; int f0 = w.fetches;
+    wifiStatus = WL_IDLE; w.lastFetchMin = 0; wake(w);
+    check(w.fetches == f0 + 1 && w.cards[EV_FEE] == 1, "reconnected: the schedule fetches and the alarms judge again");
+    wifiStatus = WL_IDLE;
+    check(w.myConnectWiFi(), "reconnected: anyone may join again (no try needed)");
+  }
+
   // ---- a short UP, the QR, the cable ----
   { flash(OFFLINE_YES); Watch w; radioStarts = 0;
     w.dispMode = M_HGHT; w.pressRun = true; w.upPressed(); w.maybeFetch();

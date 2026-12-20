@@ -27,8 +27,8 @@ What it holds (Lead's rulings, Dec 19):
   - OFFLINE (offline_mode.h): OFF and the age of what the face shows, by
     the same rules (FEE, WAL, MKT and BSK: OFF alone; OFF alone with
     nothing seen); HGT, its summary, the older of the height and the price;
-    in days past two; above PRTL, FTCH, DOCK, HOT and the charge tags, below
-    SCAN and TRVL.
+    in days past two; above PRTL, FTCH, DOCK and HOT, below SCAN and TRVL;
+    on the cable the charger's tag (CHG/USB) instead, as it outranks OLD.
 
 usage: price_dock_test.py <sketch.ino> <sketch dir> <work dir>
 """
@@ -369,7 +369,13 @@ int main() {
     inDocked = false; tempMode = TEMP_HOT; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks HOT");
     tempMode = TEMP_COLD; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks COLD");
     tempMode = TEMP_OK; chargeNow = CS_CHARGING;
-    check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks the charge tag");
+    check(!strcmp(tagNow(), chargeTag(CS_CHARGING)),
+          "OFFLINE tag: on the cable the charger's state (CHG), as it outranks OLD; the summary carries OFF");
+    chargeNow = CS_FULL;
+    check(!strcmp(tagNow(), chargeTag(CS_FULL)), "OFFLINE tag: on the cable, full: the charger's state too");
+    dispMode = M_FEES; chargeNow = CS_CHARGING;
+    check(!strcmp(tagNow(), chargeTag(CS_CHARGING)), "OFFLINE tag: FEE on the cable: the charger's state");
+    dispMode = M_HGHT;
     chargeNow = 0; travelActive = true; check(!strcmp(tagNow(), "TRVL"), "OFFLINE tag: a trip keeps TRVL");
     travelActive = false; dispMode = M_WALT; walletScanArmed = true;
     check(!strcmp(tagNow(), "SCAN"), "OFFLINE tag: SCAN, the one sweep a reconnect can arm, keeps SCAN");

@@ -62,13 +62,18 @@ static inline void offlineTag(char *out, size_t n, long age) {
 }
 
 // The summary's current-height estimate stops a day after the last block
-// seen: the same day estHeight() caps its walk at. Past it the face says
-// there is none, rather than a held number with a +/- that no longer means
-// anything.
+// seen, at the day itself: the same day estHeight() caps its walk at. From
+// it the face says there is none, rather than a held number with a +/- that
+// no longer means anything (the sketch's offlineStale() starts there too).
 #define OFFLINE_EST_MAX_MIN 1440
 static inline bool offlineEstShown(long heightAgeMin, long lastHeight) {
-  return lastHeight > 0 && heightAgeMin >= 0 && heightAgeMin <= OFFLINE_EST_MAX_MIN;
+  return lastHeight > 0 && heightAgeMin >= 0 && heightAgeMin < OFFLINE_EST_MAX_MIN;
 }
+
+// What leaving OFFLINE still owes the fetches that hear the network (RTC
+// offCatchUp, set by offlineLeave): the wallet sweep, on the first that hears
+// it; the moments marked seen, on the first that takes a tip.
+enum { OFF_CU_WALLET = 1, OFF_CU_MOMENTS = 2 };
 
 // "(+38 BLK +/-6)": what the estimate adds to the last block seen. ahead and
 // err are estBlocksAhead() and estUncertainty(), both 0 while the last fetch
