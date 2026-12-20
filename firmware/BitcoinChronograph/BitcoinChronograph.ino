@@ -732,7 +732,6 @@ RTC_DATA_ATTR uint8_t  lastWhy       = 0;      // awake/rest/night, and if awake
                                                // stopped resting says why)
 RTC_DATA_ATTR uint8_t  facePartials  = 0;      // partial face refreshes since
                                                // the last full one
-#define DRAWN_CARD 100                         // drawnMode: the charging card
 RTC_DATA_ATTR int8_t   drawnMode     = -1;     // the face (and WAL view) the
 RTC_DATA_ATTR int8_t   drawnView     = -1;     // panel last showed: a change is
                                                // the big redraw that ghosts
@@ -784,9 +783,7 @@ RTC_DATA_ATTR uint8_t  runProf      = 0;    // and the battery profile
 RTC_DATA_ATTR int16_t  restHrsShown = -2;   // hours printed on the rest face
 RTC_DATA_ATTR int8_t   chgFromPct   = -1;   // level when the cable went in
 RTC_DATA_ATTR uint32_t chgFromT     = 0;    // RTC time then (0: not charging)
-RTC_DATA_ATTR bool     chgLearned   = false;// a FULL seen on this plug-in (the
-                                             // rate is learned from it when the
-                                             // charge was long enough)
+RTC_DATA_ATTR bool     chgLearned   = false;// this charge already measured
 RTC_DATA_ATTR int8_t   shownBattPct = -1;   // last percentage About printed.
                                            // held monotonic while discharging:
                                            // a voltage-derived figure jitters,
@@ -5307,15 +5304,7 @@ public:
     if (usbSeenWake != 0 || chgFromT != 0 || chgLearned) cableOut();
     usbSeenWake = 0;
     chgSeenOn = false;
-    plugInNow = false;
-    dockAsked = false;               // a DOWN on the card was for that plug-in
   }
-  // The cable was first seen and no dock check or face draw has run since
-  // (chargeState() sets it; dockedLoop(), the end of drawFaceBody() and
-  // cableGone() clear it). Not RTC: a later wake, or a later press in this
-  // run, is not the plug-in, so a button held then is a press, not "held
-  // while plugging in".
-  bool plugInNow = false;
 
   // one battery model for the whole firmware: the glyph on the face and the
   // number in About read from this, so they cannot drift apart.
@@ -5333,10 +5322,7 @@ public:
       usbSeenMs = 0;
       return chargeVerdict(false, false, chgSeenOn, false);
     }
-    if (usbSeenWake == 0) {               // the cable, first seen: a plug-in
-      usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis();
-      plugInNow = true;
-    }
+    if (usbSeenWake == 0) { usbSeenWake = wakeMin ? wakeMin : 1; usbSeenMs = millis(); }
     pinMode(CHG_STAT_PIN, INPUT_PULLUP);
     delayMicroseconds(60);
     bool low = digitalRead(CHG_STAT_PIN) == LOW;
@@ -5582,33 +5568,20 @@ public:
                           chgFromPct, mins, r, chgRateCache);
           }
         }
+        chgLearned = true;
       }
-      // Every FULL counts, not only one the rate was learned from: a top-up
-      // after it is still full (FULL / 100% / Topping up), whatever level the
-      // charge started at (Bitcoin's review of #49 at 1734fcb: from above 60%
-      // the top-up read as CHARGING ~95).
-      chgLearned = true;
       shownBattPct = 100; return 100;
     }
     if (cs == CS_CHARGING || cs == CS_UNKNOWN) {
       // On the cable, not known full. The ADC is on the charger rail, so
-      // anything derived from it describes the cable, and is never shown.
+      // anything derived from it describes the cable. Estimate instead, and
+      // say so (About shows ~); the estimate never claims full (CHG_EST_CAP).
+      // UNKNOWN gets the same estimate, with no bolt on the glyph: the pin
+      // never said charging, so nothing here says it either.
+      // Unknown start (a new watch, a wiped log): say so rather than guess.
       // Already finished once on this plug-in: this is the IC topping the
       // cell back up after it sagged, not a charge. Still full.
       if (chgLearned) { shownBattPct = 100; return 100; }
-      // UNKNOWN: the IC has said nothing (or stopped before the cable
-      // settled), so there is nothing to estimate from. The figure is the
-      // last reading on battery, as it was when the cable went in, or -1;
-      // it does not move with time on the cable. It is not an estimate, and
-      // not now: the charging card and About label it "On battery", and the
-      // glyph holds it with no bolt (Lead, Dec 18: no animated UNKNOWN
-      // estimate). It was the CHARGING estimate below until the card.
-      // Five-percent steps, as every voltage-derived figure (the log's start
-      // is not rounded).
-      if (cs == CS_UNKNOWN) return chgFromPct < 0 ? -1 : ((chgFromPct + 2) / 5) * 5;
-      // CHARGING: estimate, and say so (About and the card show ~); the
-      // estimate never claims full (CHG_EST_CAP). Unknown start (a new
-      // watch, a wiped log): say so rather than guess.
       if (chgFromPct < 0) return -1;
       float mins = (rtcNow() - chgFromT) / 60.0f;
       if (mins < 0) mins = 0;
@@ -5729,53 +5702,6 @@ public:
   // halfway through a refresh — it can put up something it meant to say and
   // stop. The height is the one it last saw, which is the point: the chain
   // carried on without it.
-  // ON THE CABLE, DOCK CLOSED: the charging card stands in for the face body
-  // (charge_state.h has the copy and the rules). JOE draws its own full
-  // screen with no status row and never docks, so it keeps its face.
-  bool chargeCardUp() {
-    return !inDocked && dispMode != M_JOE && chargeState() != CS_CELL;
-  }
-  // DOWN on the card asks for the dock; dockedLoop() takes it as it takes a
-  // button held at plug-in. Not RTC: it lives for this wake's draw only.
-  bool dockAsked = false;
-
-  // The card, under the status row the face has already drawn. Every number
-  // on it comes from the watch's own state: the plug-in's time and start
-  // level (chgFromT, chgFromPct) and batteryPctShown(), never the rail.
-  void drawChargeCard() {
-    int cs = chargeState();
-    int pct = batteryPctShown();
-    bool est = battEstimated;
-    long usbMin = (chgFromT && timeSane(chgFromT))
-                    ? (long)((rtcNow() - chgFromT) / 60) : -1;
-    bool cold = (caseTempC != 99 && caseTempC <= 0);  // as the face's warning
-    int start = chgFromPct < 0 ? -1 : ((chgFromPct + 2) / 5) * 5;   // 5% steps
-    ChargeCard c;
-    chargeCard(c, cs, chgSeenOn, chgLearned, pct, est, start, usbMin, cold);
-    display.setTextColor(fg());
-    display.setFont(&FreeMonoBold9pt7b);           // 11 px a character
-    int y = 38;
-    for (int i = 0; i < c.nBig; i++) {
-      int w = (int)strlen(c.big[i]) * 11;
-      display.setCursor(w <= 184 ? 8 : (200 - w) / 2, y);
-      display.print(c.big[i]);
-      y += 21;
-    }
-    display.setFont(NULL);                         // 6 px, drawn from its top
-    y -= 9;
-    for (int i = 0; i < c.nSmall; i++) {
-      display.setCursor(8, y); display.print(c.small[i]);
-      y += 11;
-    }
-    if (c.wifi) { display.setCursor(8, 166); display.print(CARD_WIFI); }
-    // the dock label beside DOWN, the bottom-right button: 9 pt, where the
-    // 6 px font's [ reads as a C
-    display.setFont(&FreeMonoBold9pt7b);
-    display.setCursor(196 - (int)strlen(CARD_DOCK) * 11, 192);
-    display.print(CARD_DOCK);
-    display.setFont(NULL);
-  }
-
   void restingScreen() {
     display.setFullWindow();
     display.fillScreen(GxEPD_BLACK);
@@ -6757,14 +6683,10 @@ public:
     walletPeek = false;               // leaving the wallet ends a peek
   }
 
-  // On the charging card: DOWN is [OPEN DOCK], UP and BACK do nothing (the
-  // faces are on the charger through the dock), MENU is the menu as ever.
   void downPressed() {
-    if (chargeCardUp()) { dockAsked = true; return; }   // the redraw docks
     leaveFace(prevFace(dispMode));
   }
   void upPressed() {
-    if (chargeCardUp()) return;
     pinMode(UP_BTN_PIN, INPUT);
     if (heldFor(UP_BTN_PIN, 600)) {   // LONG UP, any face: fetch
       buzz(40, 2);                    // EVERYTHING now
@@ -8830,22 +8752,7 @@ public:
     return restHoldsButtons(resting, chargeState() != 0,
                             [this](uint8_t v) { return storeRest(v); });
   }
-  // DOWN's dock ask (dockAsked) lives for one draw: whichever way the draw
-  // leaves (the QR views, an event card, a rest, the wallet sweep, the dock
-  // gate at the bottom), it ends here. A stale ask outliving its draw opened
-  // the dock on a later silent replug with no new DOWN (Bitcoin's review of
-  // #49 at f7b5fe4). cableGone() ends it too.
-  // The plug-in's held-button chance (plugInNow) ends here as well: it
-  // belongs to the first draw after the cable was seen, whether or not that
-  // draw reached the dock gate. A draw that skipped it (back from the menu,
-  // where guiState is still the menu's until showWatchFace() has drawn) left
-  // the chance to a later UP or BACK in the same run (Bitcoin, 9262d41).
   void drawFaceBody() {
-    drawFaceBodyOnce();
-    dockAsked = false;
-    plugInNow = false;
-  }
-  void drawFaceBodyOnce() {
     sanitizeState();
     if (shipMode) {                     // USB in: out of the box. Anything else
       if (usbPresent()) { leaveShipMode("usb"); bootGenesis(); firstStartWifi(); }
@@ -9104,11 +9011,7 @@ public:
     display.print(tag);
     if (alarmsArmed()) drawBell(188 - (int)strlen(tag) * 6 - 9, 3);
 
-    // On the cable with the dock closed, the charging card stands in for
-    // the face body (and the QR views); the status row above stays.
-    const bool card = chargeCardUp();
-
-    if (!card && dispMode == M_WALT && walletView > 0) {
+    if (dispMode == M_WALT && walletView > 0) {
       if (walletView == 2) drawLightning();
       else drawReceive();
       // FULL refresh when a QR first goes up: partial updates smear large
@@ -9145,8 +9048,6 @@ public:
 
     qrDrawnIdx = -1;                    // whatever QR was up, it is not now
 
-    if (card) drawChargeCard();
-    else {                             // the face body, to drawModeStrip()
     // FIAT MARKETS / FIAT BASKET: their own upper and lower halves; the
     // divider line and mode strip below are shared
     const bool fiatFace = (dispMode == M_FMKT || dispMode == M_FBSK);
@@ -9735,7 +9636,6 @@ public:
       display.drawFastHLine(6, 179, tx - 10, fg());
       display.drawFastHLine(tx + w + 4, 179, 194 - (tx + w + 4), fg()); }
     drawModeStrip();
-    }                                  // end the face body (not the card)
     // the theme changed since the last paint (DOWN, or AUTO at its hours):
     // a whole-panel flip, which a partial refresh only half drives
     if (!prePaint && themeDark != paintedDark) restExitFull = true;
@@ -9759,14 +9659,9 @@ public:
     // A different face (or WAL view) went up by partial: that is the redraw
     // that leaves the old one showing through. Clean once nobody is looking.
     // Small presses on the same face (UP cycling the box) leave no trace.
-    // The card going up or coming down swaps most of the panel: a full, as
-    // a JOE card does. drawnMode carries it as DRAWN_CARD (no new RTC state).
-    const int8_t shownMode = card ? DRAWN_CARD : dispMode;
-    if (!prePaint && drawnMode >= 0 && (drawnMode == DRAWN_CARD) != card)
-      restExitFull = true;
-    if (!prePaint && (drawnMode != shownMode || drawnView != walletView)) {
+    if (!prePaint && (drawnMode != dispMode || drawnView != walletView)) {
       if (drawnMode >= 0 && !restExitFull) cleanNext = true;
-      drawnMode = shownMode; drawnView = walletView;
+      drawnMode = dispMode; drawnView = walletView;
     }
     if (restExitFull && !prePaint) facePartials = 0;
     if (restExitFull && !prePaint) { // first face after a rest: full refresh,
@@ -13274,9 +13169,6 @@ public:
         display.setFont(&FreeMonoBold9pt7b);
         y += 10;
       } else display.printf("Batt %d%%", p);
-    } else if (cs == CS_UNKNOWN) {             // the last reading on battery,
-      if (p >= 0) display.printf("On battery %d%%", p);   // not a Batt line,
-      else        display.print("Batt  --%");    // so no ~ can creep in (Voice)
     } else if (p >= 0) display.printf(battEstimated ? "Batt ~%2d%%" : "Batt %3d%%", p);
     else        display.print("Batt  --%");   // charging, and the last
                                               // on-cell reading died with
@@ -13602,23 +13494,10 @@ public:
     // Hold any button while plugging in to force the dock anyway.
     pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
     pinMode(UP_BTN_PIN, INPUT);   pinMode(DOWN_BTN_PIN, INPUT);
-    // DOWN on the charging card ([OPEN DOCK]) asks the same way. A held
-    // button is "held while plugging in" only at the first dock check after
-    // the cable was first seen (plugInNow, consumed here, taken or not).
-    // Either order counts: the cable first and a button held through the
-    // draw it wakes, or a button pressed and held as the cable goes in while
-    // the watch is awake, whose draw is the first to see the cable. A press
-    // on a card already up never counts (Bitcoin's reviews of #49: any held
-    // button opened the dock at 1734fcb, and a later press in the same run
-    // did at 08f3300, after the plug-in's own check had declined).
-    chargeState();                   // first: a plug-in seen only now counts
-    bool held = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
-                 digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
-                 digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
-                 digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
-    bool force = dockAsked || (held && plugInNow);
-    dockAsked = false;
-    plugInNow = false;               // the plug-in's one chance, taken or not
+    bool force = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||
+                  digitalRead(BACK_BTN_PIN) == BTN_ACTIVE ||
+                  digitalRead(UP_BTN_PIN)   == BTN_ACTIVE ||
+                  digitalRead(DOWN_BTN_PIN) == BTN_ACTIVE);
     // Ask the charge IC, not the ADC.
     //
     // This gate used to read batteryPct() < 0.95, which never once fired: with
@@ -13677,14 +13556,12 @@ public:
     bool extrasWant = false;
     uint64_t addrBaseline = 0; int baselineIdx = -1;
     int usbLow = 0;
-    bool faceNow = (drawnMode == DRAWN_CARD);   // the card is on the glass:
-                                                // the face goes up at once
     while (usbLow < 6) {          // exit only after ~6 consecutive low
       if (digitalRead(USB_DET_PIN) == 1) usbLow = 0;   // reads (~300ms):
       else usbLow++;              // chargers glitch; one bounced sample
                                   // must not strand the watch asleep
                                   // on the charger
-      bool redraw = faceNow; faceNow = false;
+      bool redraw = false;
 
       // recheck the cell once a minute: as soon as it is near full, drop
       // modem sleep and give back the realtime dock
@@ -13956,7 +13833,6 @@ public:
   // the last time a gesture was written out five times it only worked in one
   // of them. Returns true if the press was consumed by coming home.
   bool backPressed() {
-    if (chargeCardUp()) return false;  // the charging card: nothing to cycle
     if (travelActive && heldFor(BACK_BTN_PIN, 600)) {
       travelActive = false;
       buzz(40, 2);
