@@ -287,7 +287,7 @@ footer a{color:var(--ink)}
         <span>Whatever the current instrument measures. Sets smaller as it grows longer, so
         the figure is never abbreviated.</span></span></li>
       <li><span class="n">3</span><span><b>The box</b>
-        <span>A second reading for the same instrument. UP turns it. This is where most of
+        <span>A second reading for the same instrument. BACK turns it. This is where most of
         the watch hides.</span></span></li>
       <li><span class="n">4</span><span><b>Epoch and halving</b>
         <span>Two dials, always on: progress through the difficulty period, and progress to
@@ -310,7 +310,7 @@ footer a{color:var(--ink)}
     <div>
       <h2>Four buttons</h2>
       <p>There is no touchscreen and no gesture to learn. Two of these do almost everything:
-         <b>MODE</b> picks the instrument, <b>UP</b> turns its crown.</p>
+         <b>UP</b> picks the instrument, <b>BACK</b> turns its crown.</p>
     </div>
   </div>
 
@@ -339,8 +339,8 @@ footer a{color:var(--ink)}
           <text x="192" y="156" text-anchor="end">DOWN</text>
         </g>
         <g font-family="SF Mono, monospace" font-size="7" fill="#F2EFE6" opacity=".65">
-          <text x="100" y="96" text-anchor="middle">BACK = MODE</text>
-          <text x="100" y="108" text-anchor="middle">UP = THE CROWN</text>
+          <text x="100" y="96" text-anchor="middle">BACK = THE CROWN</text>
+          <text x="100" y="108" text-anchor="middle">UP = NEXT</text>
         </g>
       </svg>
     </div>
@@ -348,15 +348,15 @@ footer a{color:var(--ink)}
     <div>
       <table>
         <tr><th>Button</th><th>Press</th><th>Hold</th></tr>
-        <tr><td class="k">MODE / BACK</td>
-            <td>Next instrument</td>
-            <td class="hold">Return from time travel</td></tr>
+        <tr><td class="k">BACK</td>
+            <td>Turn the box dial. In WAL, cycle balance, receive QR and Lightning</td>
+            <td class="hold">Return from time travel. In WAL, hide the balance</td></tr>
         <tr><td class="k">UP</td>
-            <td>Turn the box dial. In WAL, cycle receive QR and Lightning</td>
+            <td>Next instrument</td>
             <td class="hold">Fetch everything now</td></tr>
         <tr><td class="k">DOWN</td>
-            <td>Light, dark, or automatic theme</td>
-            <td class="hold">In WAL, hide the balance</td></tr>
+            <td>Previous instrument</td>
+            <td class="hold">&mdash;</td></tr>
         <tr><td class="k">MENU</td>
             <td>Settings, wallet, time travel</td>
             <td class="hold">In time travel, launch</td></tr>
@@ -408,8 +408,8 @@ footer a{color:var(--ink)}
         On the wrist that means each fetch: about every fifteen minutes on Live, thirty on
         Balanced, sixty on Saver, and no more often than every forty-five once the watch has
         been still a while. Routine fetching pauses in rest and night hours, and in the cold, so
-        routine checks pause too. A press wakes the watch. Hold UP and it fetches anyway. Docked and fully charged,
-        a price comes every minute. While it is still charging, every five.</p>
+        routine checks pause too. A press wakes the watch. Hold UP and it fetches anyway. Docked with the charger
+        reporting FULL, a price comes every minute. Docked otherwise, every five.</p>
         <p>Settings survive deep sleep and an update flash. A full flash erases them, by
         design.</p>
       </div>
@@ -423,7 +423,7 @@ footer a{color:var(--ink)}
     <div class="cnum">03</div>
     <div>
       <h2>Twelve instruments</h2>
-      <p>MODE walks through them in order. Each one owns the big number, the box, and the
+      <p>UP walks through them in order, and DOWN walks back. Each one owns the big number, the box, and the
          line beneath — everything else on the face stays where it is.</p>
       <p>Ten are in the cycle out of the box: HGT, MEM, PRC, SAT, CAP, FEE, SUP, HLV, WAL and JOE.
          The pages below draw nine of them — MEM is a second view of the chain, beside HGT, and
@@ -457,7 +457,8 @@ footer a{color:var(--ink)}
     <div class="state"><b>FTCH</b><span>You asked for a refresh and the radio is out.</span></div>
     <div class="state"><b>SCAN</b><span>Walking the wallet's addresses.</span></div>
     <div class="state"><b>DOCK</b><span>On the charger and streaming in real time.</span></div>
-    <div class="state"><b>CHG</b><span>Charging, and asleep on purpose so it fills faster.</span></div>
+    <div class="state"><b>CHG</b><span>The charger reports it is charging, and the watch sleeps so it fills faster.</span></div>
+    <div class="state"><b>USB</b><span>On the cable, and the charger is not reporting charging. It may still be charging, be finished, or be unable to say. DOCK opens on its own only when the charger reports FULL. To open it sooner, plug in holding a button until the face has redrawn.</span></div>
     <div class="state"><b>TRVL</b><span>Nothing on screen is now. See chapter 05.</span></div>
     <div class="state"><b>DEMO</b><span>No data yet. Set up WiFi.</span></div>
   </div>
@@ -535,8 +536,10 @@ footer a{color:var(--ink)}
   <div class="two">
     <ol class="steps">
       <li><b>Charge it first</b>
-        <span>Plug in and leave it. Below 95% the watch declines the live dock and sleeps so
-        the charger's whole output reaches the cell. The corner reads CHG.</span></li>
+        <span>Plug in and leave it. The watch sleeps so the charger's whole output reaches the
+        cell. The corner reads CHG while the charger reports charging, USB when it cannot say.
+        DOCK opens on its own only when the charger reports it has finished. To open it sooner,
+        plug in and hold a button until the face has redrawn.</span></li>
       <li><b>MENU → Setup WiFi</b>
         <span>Join the network the watch advertises, then pick yours from the list. It holds
         three networks — add your phone's hotspot as one of them.</span></li>
@@ -546,12 +549,59 @@ footer a{color:var(--ink)}
       <li><b>MENU → Set Timezone</b>
         <span>Pick a city. The clock itself re-anchors to network time every six hours.</span></li>
       <li><b>Calibrate the battery, once</b>
-        <span>Fully charged, open About and hold UP until it buzzes. The watch learns what
-        full reads on its own board.</span></li>
+        <span>Once the charger has reported FULL, open About and hold UP until it buzzes. The
+        watch learns what full reads on its own board. If yours only ever shows USB, skip this
+        step: calibrating at an unknown charge teaches it a wrong full.</span></li>
     </ol>
 
     <div>
       <div class="note" style="margin-top:0">
+        <div class="eyebrow">On the cable</div>
+        <p>With the cable in, the faces, the wallet QR and the buttons work as on battery. The
+        corner reads <b>CHG</b> or <b>USB</b> unless a higher state such as FTCH, SCAN, DOCK or TRVL has it, and About
+        says what the charger reports and no more. <b>~58%</b> is an estimate from time on the cable, counted from the last reading
+        taken on battery, and it stops at 95%. <b>58%</b> is a reading from the cell's voltage,
+        taken on battery. <b>--%</b> is no reading. The watch never shows a figure read from
+        the cable.</p>
+        <p style="margin-top:10px"><b>USB FULL UNKNOWN</b>: the charger is not reporting. The
+        watch still counts the estimate above, and the glyph carries no bolt.
+        <b>USB CHECKING</b>: the charger reported charging, then stopped, and the watch is
+        confirming. <b>USB CHARGING</b>: the charger reports charging. <b>USB FULL</b>: the
+        charger reports it has finished, and DOCK opens on its own. If it charges again
+        afterwards, the figure can read 100% or fall back to ~95% while it tops up.</p>
+        <p style="margin-top:10px">DOCK keeps Wi-Fi on, which can slow charging. A button still
+        held when the watch checks for the dock can open it, whatever the charger says. Unplugged,
+        the battery is read afresh.</p>
+        <p style="margin-top:10px"><b>JOE keeps its own screen.</b> It never opens DOCK itself,
+        by hand or on its own. While the charger is not reporting, JOE prints <b>USB</b> beside
+        the battery glyph instead of a percentage. The glyph still shows the figure above. While
+        the charger reports charging, JOE shows the <b>~</b> estimate. To dock, leave JOE for an
+        instrument face first.</p>
+        <p style="margin-top:10px">FULL is the charger's word, not a measurement. A weak supply or cable can look the
+        same, so trust it only on a charger and cable you know are good.</p>
+      </div>
+      <div class="note">
+        <div class="eyebrow">When the battery runs out</div>
+        <p>When the cell is out of charge, the watch first tries to record that in its flash
+        memory. It then paints <b>CHARGE TO RESUME</b> once, with the last block it saw, if it has one, and
+        sleeps. A reset the chip puts down to a brownout, on the cell, does the same.</p>
+        <p style="margin-top:10px">It stays there until a USB cable is in. A better reading
+        afterwards does not end it, and neither does a restart. Until then the buttons do
+        nothing: no menu, no Wi-Fi, no sync. A restart during the rest repaints and buzzes nothing. The
+        glass keeps what it shows, which is usually CHARGE TO RESUME. If the first paint was cut
+        short, it may be the previous face or a half-drawn image.</p>
+        <p style="margin-top:10px">Plug in and the watch clears the rest from flash first, then the
+        face returns. If the clear cannot be written, the watch stays resting, plugged in or
+        not, and tries again the next time it wakes.</p>
+        <p style="margin-top:10px">This holds for ordinary resets with intact, readable settings
+        flash. A marker that is missing from a store the watch can open reads as no rest; one it
+        cannot read, or does not recognise, reads as a rest. An update flash keeps
+        the marker. A full flash erases it, along with every setting, and the watch then holds
+        until USB: plug in after flashing. Nothing here promises to survive
+        a damaged flash. It does not repair the cause of a reset, and a watch at rest still
+        draws a little current.</p>
+      </div>
+      <div class="note">
         <div class="eyebrow">On the hotspot</div>
         <p>iPhone hotspots default to 5 GHz and the watch is 2.4 GHz only — turn on
         <b>Maximize Compatibility</b> or it will never see the network.</p>
@@ -559,7 +609,7 @@ footer a{color:var(--ink)}
       <div class="note">
         <div class="eyebrow">On the zpub</div>
         <p>A zpub derives addresses and cannot sign. Losing the watch loses no coins. It does
-        reveal your balance to anyone holding it, which is what <b>hold DOWN</b> in WAL is
+        reveal your balance to anyone holding it, which is what <b>hold BACK</b> in WAL is
         for — the numbers go behind dashes and the receive QR keeps working.</p>
       </div>
       <div class="note">
@@ -595,35 +645,35 @@ const MODES = [
   { tag:"HGT", name:"Block height", big:"964,379", unit:"TIMECHAIN TIP",
     box:["3.125","BTC RWD"],
     txt:"The last fetched chain tip. Once that height data goes stale, HGT can estimate forward from it.",
-    up:"UP: reward · miner · retarget · min/blk · txs · hashrate · unconfirmed" },
+    up:"BACK: reward · miner · retarget · min/blk · txs · hashrate · unconfirmed" },
   { tag:"PRC", name:"Price", big:"79,214", unit:"USD / BTC",
     box:["+2.4","24H %"],
     txt:"One coin, in twenty currencies. Six on the dial out of the box, the rest in My Watch › Currency. Spelled out in full, whatever the scale.",
-    up:"UP: switch currency" },
+    up:"BACK: switch currency" },
   { tag:"SAT", name:"Sats per unit", big:"1,262", unit:"SAT / USD",
     box:["0.0008","/SAT"],
     txt:"How many satoshis a unit of fiat buys. The box is the other side of it: one satoshi, in the same currency.",
-    up:"UP: switch currency" },
+    up:"BACK: switch currency" },
   { tag:"CAP", name:"Market cap", big:"1.60", unit:"TRILLION USD",
     box:["9.4","% GOLD"],
     txt:"What the whole issued supply is worth, and what share of gold it has taken.",
-    up:"UP: switch currency" },
+    up:"BACK: switch currency" },
   { tag:"FEE", name:"Fees", big:"0.25", unit:"SAT/VB FAST",
     box:["0.20","MEDIUM"],
     txt:"What it costs to be confirmed. Two decimals, because a quiet mempool runs below one.",
-    up:"UP: high · medium · low" },
+    up:"BACK: high · medium · low" },
   { tag:"SUP", name:"Supply", big:"20,075,734", unit:"BTC ISSUED",
     box:["95.60","% MINED"],
     txt:"Every coin issued, derived on the watch from height alone. No API is involved.",
-    up:"UP: issued · remaining" },
+    up:"BACK: issued · remaining" },
   { tag:"HLV", name:"Halving", big:"1,050,000", unit:"NEXT HALVING",
     box:["1.5625","B NEXT"],
     txt:"The almanac: the next six halvings, their heights, dates and subsidies.",
-    up:"UP: step through six epochs" },
+    up:"BACK: step through six epochs" },
   { tag:"WAL", name:"Wallet", big:"0.00700", unit:"BTC BALANCE",
     box:["+21000","TX"],
     txt:"Watch-only, from a zpub. It derives addresses; it cannot sign.",
-    up:"UP: balance · receive QR · Lightning" },
+    up:"BACK: balance · receive QR · Lightning" },
   { tag:"JOE", name:"Just a watch", big:"10:47", unit:"",
     box:null,
     txt:"Time, day, date. No height, no strip, no reason for anyone to ask what you are wearing.",
@@ -735,7 +785,7 @@ const TRAVEL = [
     unit:"BTC REMAINING", boxText:"99.9440  % MINED", mined:null,
     arrive:"ARRIVING AUG 2051",
     txt:"Everything left to mine, ever. Eleven thousand coins across the following ninety years — the last one lands around 2140.",
-    up:"UP: issued · remaining" }
+    up:"BACK: issued · remaining" }
 ];
 
 
@@ -757,7 +807,7 @@ const PAST = [
     unit:"BTC REMAINING", boxText:"50.0001  % MINED", mined:null,
     arrive:"ARRIVED NOV 2012",
     txt:"Ten and a half million left. Standing here, more than 99% of the coins issued since were still unmined.",
-    up:"UP: issued · remaining" }
+    up:"BACK: issued · remaining" }
 ];
 
 function pastMenu(){
