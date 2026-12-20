@@ -28,7 +28,6 @@ M = [
  # Bitcoin's five
  ("path", INO, "    if (offline()) { forceFetch = false; fetchPending = false; return; }\n", "    if (offline()) { forceFetch = false; fetchPending = false; }\n", "B1: nothing judged while OFFLINE"),
  ("path", INO, "    curioSeen = blockHeight;           // markMoments starts after the tip\n", "", "B2: the gap's curiosities marked seen"),
- ("path", INO, "    retPending = false; halvPending = false;\n", "", "B2: recaps from the gap dropped"),
  ("path", INO, "      if (supMsHeight(i) <= blockHeight && i > supMsDone) { supMsDone = i; save = true; }\n", "", "B2: the gap's milestone marked"),
  ("path", INO, "    checkAges(offGapNow || !offlineFresh(offCatchUp, OFF_CU_TIP));", "    checkAges(!offlineFresh(offCatchUp, OFF_CU_TIP));", "B2: block birthdays quiet as the gap closes"),
  ("path", INO, "    checkAges(offGapNow || !offlineFresh(offCatchUp, OFF_CU_TIP));", "    checkAges(offGapNow);", "B: birthdays quiet while no tip has come (price-only)"),

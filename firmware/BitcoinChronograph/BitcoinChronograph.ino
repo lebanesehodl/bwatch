@@ -2790,7 +2790,8 @@ public:
     offCatchUp &= (uint8_t)~OFF_CU_TIP;
     bool save = false;
     curioSeen = blockHeight;           // markMoments starts after the tip
-    retPending = false; halvPending = false;
+    // the epoch and era checks come after this in fetchAll, so they raise no
+    // recap for the gap; a lagging one waits for DIFF and then sees this
     if (retEpoch != blockHeight / 2016L) {   // the gap's retarget, seen: the
       retEpoch = blockHeight / 2016L;        // next recap counts its days from
       retStartT = 0;                         // a start the slow tier reads again
