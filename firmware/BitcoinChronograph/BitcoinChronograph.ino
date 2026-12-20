@@ -48,6 +48,7 @@
 #include "price_fetch.h"        // one price: Coinbase, else BitPay, bounded
 #include "rest_guard.h"         // out of charge: when the watch stops
 #include "charge_state.h"       // what the charger is doing, from its pin
+#include "offline_mode.h"       // OFFLINE: the radio off by the wearer's choice
 #include "qrcodegen_local.h"    // ricmoo/QRCode, vendored into the sketch
                                 // folder because the ESP32 core ships its
                                 // own qrcode.h that shadows the library
@@ -483,8 +484,9 @@ static const char FW_ID[] = "FW DEV";
 // Forgetting is catastrophic-but-subtle: rtcMagic's own bytes may not
 // move, the check passes, and only the NEW variables boot as garbage
 // (field crash: RANGE_LB[garbage] = wild pointer, dead PRC mode).
-#define RTC_LAYOUT_MAGIC 0xB17C0160   // TEST IMAGE ONLY (#42 + #44): its own
-                                      // layout, past #42's 0157 and #44's 0159
+#define RTC_LAYOUT_MAGIC 0xB17C0161   // OFFLINE's offlineOn, on #58's layout
+                                      // (0160: #42 + #44, past #42's 0157 and
+                                      // #44's 0159)
 #define PARTIALS_BEFORE_FULL 30   // minute ticks between full face refreshes
 RTC_DATA_ATTR uint32_t rtcMagic     = 0;
 RTC_DATA_ATTR int      dispMode     = 0;
@@ -904,6 +906,15 @@ RTC_DATA_ATTR PxDayRefs dayRefs      = {};           // the hourly closes near
                                                      // accepted candle answer:
                                                      // the day-ago price is chosen
                                                      // from them at every price
+RTC_DATA_ATTR bool     offlineOn     = false;        // OFFLINE (NVS OFFLINE_KEY),
+                                                     // cached like every setting
+                                                     // loadPrefs reads; read it
+                                                     // through offline()
+RTC_DATA_ATTR int8_t   offPrevFace   = -1;           // the face before OFFLINE, back
+                                                     // after a reconnect (-1: none)
+RTC_DATA_ATTR uint8_t  offCatchUp    = 0;            // after OFFLINE: the OFF_CU_*
+                                                     // feeds not yet refreshed
+                                                     // (offline_mode.h)
 
 // A tap during a wallet scan used to be missed: pressedButton() reads the pins
 // at that instant, and it is only called once per address — between two HTTPS
@@ -1150,6 +1161,14 @@ public:
 
   // roaming connect: home, office, phone hotspot — whichever answers
   bool myConnectWiFi() {
+    // OFFLINE: every path that joins a network comes through here, so the
+    // wearer's choice is kept here, whoever is asking. Only the one try
+    // they asked for gets past. The callers skip themselves first, so that
+    // a refusal here is not counted as a failed network (no backoff).
+    if (!offlineRadioOk(offline(), offlineTry)) {
+      Serial.println("[off] radio refused: OFFLINE");
+      return false;
+    }
     if (WiFi.status() == WL_CONNECTED) return true;
     loadPrefs();
     WiFiMulti multi;
@@ -1841,6 +1860,7 @@ public:
           fastFee = doc["fastestFee"]  | fastFee;   // float-safe
           medFee  = doc["halfHourFee"] | medFee;
           lowFee  = doc["hourFee"]     | lowFee;
+          if (doc["fastestFee"].is<float>()) offlineFeeHeard();   // a fee came
         }
       }
       const char *tips[2] = {TIP_URL, TIP_URL2};
@@ -1848,8 +1868,7 @@ public:
         if (!mpGet(mp, client, tips[i], body)) continue;
         long h = body.toInt();
         if (h >= 100000) {                        // sanity: a real height
-          if (h > blockHeight) blockHeight = h;   // only moves forward
-          lastHeightWake = wakeMin;               // height-specific stamp
+          tipAnswered(h);                         // before the epoch and era
           break;
         }
       }
@@ -2145,7 +2164,7 @@ public:
     // and a forced fetch is a 12 s WiFi search, FTCH in the corner, for a
     // network that was not there an hour ago either. The backoff decides
     // when to try again, on a minute wake; hold UP still forces one.
-    if (failCount == 0 &&
+    if (failCount == 0 && !offline() &&           // OFFLINE: nothing to fetch
         (staleMinutes() >= staleAfter() ||
          heightStaleMinutes() >= staleAfter())) {
       forceFetch = true;
@@ -2327,7 +2346,10 @@ public:
     nextTryWake = wakeMin + backoff;
   }
 
+  // OFFLINE counts as backed off, with no end: every caller that asks this
+  // (the wallet sweep, its dwell, a past price) waits the same way
   bool radioBackedOff() {
+    if (offline()) return true;
     return failCount > 0 && wakeMin < nextTryWake;
   }
 
@@ -2444,14 +2466,46 @@ public:
     // offline and a press woke it: the retry the backoff allows can wait for
     // the next minute wake, not hold the face up for a 12 s search
     if (pressRun && failCount > 0 && !forceFetch) due = false;
+    // OFFLINE: nothing is due, ever, and nothing counts as a failure; only
+    // the one try the wearer asked for goes out
+    if (offline() && !offlineTry) due = false;
     if (due && (forceFetch || wakeMin >= nextTryWake)) {
+      // the try: every cached feed is stale now, and this fetch's own
+      // answers refresh theirs (offlineFeeHeard, offlineTipHeard)
+      if (offline() && offlineTry) offCatchUp = OFF_CU_ALL;
+      // a tip answered in THIS fetch: counted by fetchAll itself, so a stamp
+      // an earlier fetch left this minute neither counts nor hides one
+      const uint32_t tipsBefore = tipAnswers;
       bool fok = fetchAll();
-      syncEnd(fok && blockHeight > 0);
+      const bool heard = offlineHeard(fok, tipAnswers != tipsBefore);
+      // the one try: heard (the price, or a tip) ends OFFLINE; nothing heard
+      // leaves it, with no backoff and no login-page probe, and the sync
+      // screen says which step failed
+      const bool tried = offlineTry;
+      if (tried) {
+        offlineTry = false;
+        if (heard) offlineLeave(true);
+        restExitFull = true;      // the face after the black sync screen: full
+      }
+      // the first fetch that hears the network after OFFLINE (this try, or
+      // the one a join asked for): the wallet. The gap's moments went with
+      // the tip, inside fetchAll (offlineTipHeard)
+      if (heard && !offlineFresh(offCatchUp, OFF_CU_WALLET) && !offline())
+        offlineCatchUp();
+      // a join that ended OFFLINE on JOE ran this fetch on HGT: JOE again
+      if (!offline() && offPrevFace >= 0) {
+        int f = offPrevFace;
+        offPrevFace = -1;
+        if (dispMode == M_HGHT && f < NUM_MODES && faceShown(f)) leaveFace(f);
+      }
+      syncEnd(tried ? !offline() : fok && blockHeight > 0, tried);
       if (fok) {
         lastFetchMin = wakeMin;
         failCount = 0; nextTryWake = 0;
         captivePortal = false;
         noteOpened();
+      } else if (offline()) {
+        Serial.println("[off] nothing heard: still OFFLINE");
       } else {
         // Associated but nothing came back? Probe for a captive portal. The
         // watch cannot tick a terms box, so the honest thing is to say a
@@ -2463,6 +2517,11 @@ public:
         backOffRadio();
       }
     }
+    // OFFLINE (still): nothing came in, so nothing is judged. The alarms
+    // and moments below read cached values, and a cached fee under a fee
+    // alarm set while OFFLINE is not news (Bitcoin, #60).
+    if (offline()) { forceFetch = false; fetchPending = false; return; }
+
     // Market cap is price x supply(height), so it needs BOTH. On a reboot
     // each arrives from a different request, and if the price landed first
     // the cap sat at zero until something happened to call applyCurrency()
@@ -2471,9 +2530,14 @@ public:
       btcMcapB = btcPrice * supplyBTC(blockHeight) / 1e9;
 
     checkAlarms();                 // block, fee, confirmations: arithmetic
+                                   // (after OFFLINE, on refreshed feeds only)
 
+    // after OFFLINE the gap's moments were marked seen with the tip
+    // (offlineTipHeard), so markMoments() finds none of them; the block
+    // birthdays move on quietly then, and while no tip has come since
     markMoments();                 // curiosities, a retarget
-    checkAges();                   // block birthdays: people, the watch
+    checkAges(offGapNow || !offlineFresh(offCatchUp, OFF_CU_TIP));
+    offGapNow = false;
 
     // the milestone: checked where a new height first becomes known; after
     // the curiosities, so it is the one left waiting on the glass
@@ -2585,7 +2649,183 @@ public:
       haveWallet = true;                   // the next sweep can diff
     }                                      // against it (catching
                                            // payments made while off)
+    offlineOn = loadOffline();
   }
+
+  // ---------------- OFFLINE ----------------
+  // The wearer's radio silence (MENU > Go Offline): no fetch, wallet sweep,
+  // payment vigil, weather, clock sync or dock, until they ask for one try
+  // (a long UP, MENU > Reconnect, Settings > Setup WiFi). Kept in flash
+  // (offline_mode.h), through the IDF calls like the rest flag: a read that
+  // fails holds OFFLINE rather than starting the radio.
+  bool offlineTry = false;   // this run: the one try the wearer asked for
+  bool offGapNow = false;    // this run: a tip just closed OFFLINE's gap
+                             // (offlineTipHeard): birthdays move on quietly
+  uint32_t tipAnswers = 0;   // tips fetchAll has taken this run (the try's
+                             // "heard": a count, never a minute stamp)
+
+  bool loadOffline() {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("btcchrono", NVS_READONLY, &h);
+    if (e != ESP_OK) {
+      bool off = offlineFrom(e == ESP_ERR_NVS_NOT_FOUND, false, false, false, 0);
+      if (off) Serial.printf("[off] flag: open %s, held OFFLINE\n", esp_err_to_name(e));
+      return off;
+    }
+    uint8_t v = 0;
+    esp_err_t g = nvs_get_u8(h, OFFLINE_KEY, &v);
+    nvs_close(h);
+    bool off = offlineFrom(false, true, g == ESP_ERR_NVS_NOT_FOUND, g == ESP_OK, v);
+    if (off && g != ESP_OK)
+      Serial.printf("[off] flag: read %s, held OFFLINE\n", esp_err_to_name(g));
+    return off;
+  }
+  // true only when the value is set AND committed
+  bool storeOffline(bool on) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("btcchrono", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+      e = nvs_set_u8(h, OFFLINE_KEY, on ? OFFLINE_YES : OFFLINE_NO);
+      if (e == ESP_OK) e = nvs_commit(h);
+      nvs_close(h);
+    }
+    if (e != ESP_OK)
+      Serial.printf("[off] flag: writing %d failed (%s)\n", on, esp_err_to_name(e));
+    return e == ESP_OK;
+  }
+  // the one question every radio path asks
+  bool offline() { loadPrefs(); return offlineOn; }
+
+  // MENU > Go Offline, held: flash first, so no reset can undo it. False: not
+  // saved, and nothing changed.
+  bool offlineEnter() {
+    loadPrefs();
+    if (!storeOffline(true)) return false;
+    offlineOn = true;
+    WiFi.mode(WIFI_OFF); btStop();     // off now (it is between fetches anyway)
+    captivePortal = false;             // nothing will be tried: no login page
+    vigilPending = false;              // and nothing stands watch
+    forceFetch = false; fetchPending = false;
+    offCatchUp = 0;
+    // the face to come back to; the summary is HGT's OFFLINE state. Entered
+    // from the dock's own menu, the dock ends at its next step (dockedLoop)
+    offPrevFace = (dispMode >= 0 && dispMode < NUM_MODES) ? (int8_t)dispMode : -1;
+    leaveFace(M_HGHT);
+    Serial.println("[off] OFFLINE: the radio stays off until asked");
+    return true;
+  }
+  // The network was heard (the try, Setup WiFi, a first-start join): back to
+  // the ordinary schedule. Flash first; if that fails this run is online
+  // anyway (the wearer asked) and the next reset reads OFFLINE again, which
+  // the face says. The face from before comes back.
+  // fetched: the try, whose fetch has run and refreshed what it got. A join
+  // has fetched nothing: every feed is owed, and the fetch it asks for comes
+  // now, with the clock (lastNtpWake 0), on the next face. JOE fetches
+  // nothing, so a join that would land on JOE runs that fetch on HGT, and
+  // maybeFetch puts JOE back after it (offPrevFace kept).
+  void offlineLeave(bool fetched) {
+    storeOffline(false);
+    offlineOn = false;
+    failCount = 0; nextTryWake = 0;    // no backoff carried in from before
+    if (!fetched) {
+      offCatchUp = OFF_CU_ALL;
+      lastNtpWake = 0;
+      forceFetch = true; fetchPending = true;
+    }
+    int f = offPrevFace;
+    offPrevFace = -1;
+    const bool back = f >= 0 && f < NUM_MODES && faceShown(f);
+    if (!fetched && (back ? f : dispMode) == M_JOE) {
+      if (dispMode != M_HGHT) leaveFace(M_HGHT);
+      offPrevFace = M_JOE;
+    } else if (back) leaveFace(f);
+    Serial.println("[off] back online");
+  }
+  // A long UP or MENU > Reconnect: one try, now, on the sync screen. It
+  // overrides every wait the schedule has (forceFetch: COLD, the backoff, a
+  // press) and re-anchors the clock (lastNtpWake 0: fetchAll's NTP is due).
+  // JOE fetches nothing (its draw returns before maybeFetch), so a try asked
+  // for on JOE, by a long UP or from the menu, runs on the summary.
+  void offlineAskTry() {
+    offlineTry = true;
+    forceFetch = true;
+    fetchPending = true;
+    lastNtpWake = 0;
+    if (dispMode == M_JOE) leaveFace(M_HGHT);
+    Serial.println("[off] reconnect: one try");
+  }
+  // After OFFLINE, the first fetch that hears the network, before its sync
+  // screen ends: one wallet sweep, whatever face is up (fetchWallet commits
+  // only a whole one; a failed or cancelled sweep leaves the balance as it
+  // was, stale and saying so).
+  void offlineCatchUp() {
+    offCatchUp &= (uint8_t)~OFF_CU_WALLET;
+    if (!walletConfigured()) return;
+    if (syncOn) {
+      display.fillRect(0, 172, 200, 14, GxEPD_BLACK);
+      bootCenter("THE WALLET...", 176, 1);
+      display.display(true);
+    }
+    scanCancelled = -1;
+    bool ok = fetchWallet();
+    if (ok) lastWalletMin = wakeMin;
+    scanCancelled = -1;                // a press only ends it: nothing to do
+    walletScanArmed = false;           // and the face's own sweep is not due
+    Serial.printf("[off] catch-up: wallet %s\n", ok ? "swept" : "left stale");
+  }
+
+  // After OFFLINE, the first tip that comes in (fetchAll, before its epoch
+  // and era checks; the dock's own poll, before its markMoments): the gap is
+  // over. Its curiosities, a supply milestone, the retarget and halving it
+  // held, block 1,000,000 are marked seen with no card, and the epoch and
+  // era are taken as this tip's, so a recap whose data lags it (retargetCheck
+  // waits for DIFF_URL to catch up) is no card a fetch later either. The
+  // block and confirmation alarms judge this tip; the block birthdays move on
+  // quietly (offGapNow, checkAges). True: the gap closed just now.
+  bool offlineTipHeard() {
+    if (offlineFresh(offCatchUp, OFF_CU_TIP) || blockHeight <= 0) return false;
+    offCatchUp &= (uint8_t)~OFF_CU_TIP;
+    bool save = false;
+    curioSeen = blockHeight;           // markMoments starts after the tip
+    // the epoch and era checks come after this in fetchAll, so they raise no
+    // recap for the gap; a lagging one waits for DIFF and then sees this
+    if (retEpoch != blockHeight / 2016L) {   // the gap's retarget, seen: the
+      retEpoch = blockHeight / 2016L;        // next recap counts its days from
+      retStartT = 0;                         // a start the slow tier reads again
+    }
+    halvEra = blockHeight / 210000L;         // and its halving
+    for (int i = 0; i < N_SUPMS; i++)
+      if (supMsHeight(i) <= blockHeight && i > supMsDone) { supMsDone = i; save = true; }
+    if (!sawMillion && blockHeight >= 1000000L) { sawMillion = true; save = true; }
+    if (save) savePrefs();
+    offGapNow = true;
+    Serial.println("[off] catch-up: the gap's moments marked seen");
+    return true;
+  }
+  // A tip answer in fetchAll (sane already). The height only moves forward.
+  // Only an answer at or above the height held is an observation of it (the
+  // dock's own poll keeps the same rule): it dates the height now, and after
+  // OFFLINE it closes the gap and frees the block and confirmation alarms.
+  // A lower one (a lagging server) is heard, and ends a try, but neither
+  // re-dates nor certifies the higher height it did not see (Bitcoin,
+  // 962077b and e673bfc); the sync screen's tip line then says NO ANSWER.
+  void tipAnswered(long h) {
+    const bool observed = h >= blockHeight;
+    if (h > blockHeight) blockHeight = h;
+    if (observed) lastHeightWake = wakeMin;   // height-specific stamp
+    tipAnswers++;                      // OFFLINE's try: a tip came
+    if (observed) offlineTipHeard();   // after OFFLINE: the gap, seen
+  }
+  // After OFFLINE, the first fee answer (fetchAll): the fee alarm may judge.
+  void offlineFeeHeard() { offCatchUp &= (uint8_t)~OFF_CU_FEE; }
+
+  // OFFLINE past the estimate's day: the height is the block last seen, and
+  // every projection from it is dated at that block, not now (estHeight,
+  // heightUtc, HLV). The corner carries its age.
+  bool offlineStale() {
+    return offline() && blockHeight > 0 && heightStaleMinutes() >= OFFLINE_EST_MAX_MIN;
+  }
+  long offlineStaleSec() { return offlineStale() ? heightStaleMinutes() * 60L : 0; }
 
   void savePrefs() {
     // hydrate BEFORE persisting: after a sanitizer reset, a save that
@@ -2741,7 +2981,7 @@ public:
       if (!inVigil)            // during a vigil the rescan waits for its end
         lastWalletMin = (wakeMin > walletEveryMin())
                           ? wakeMin - walletEveryMin() : 0;
-    } else {
+    } else if (!offline()) {  // OFFLINE: nothing stands watch
       vigilPending = true;    // wrist: stand watch when a QR shows
     }
   }
@@ -3480,6 +3720,10 @@ public:
                                        // true tip in realtime; estimating
                                        // on top of it invents blocks that
                                        // haven't been mined yet
+    // OFFLINE past the day: the block last seen, not a held estimate. SUP,
+    // HLV and EPOC then show what was seen, with its age in the corner
+    // (online, an outage keeps the held +24 h estimate, as before)
+    if (offlineStale()) return blockHeight;
     long e = heightStaleMinutes();   // NOT the price stamp: if only the
     if (e > 1440) e = 1440;          // tip fetch fails, keep estimating
 
@@ -3562,6 +3806,7 @@ public:
 
   int estBlocksAhead() {
     if (blockHeight <= 0 || inDocked) return 0;
+    if (offlineStale()) return 0;      // same gate as estHeight
     long e = heightStaleMinutes();
     if (e > 1440) e = 1440;
     if (e < staleAfter()) return 0;    // same gate as estHeight: no
@@ -3656,7 +3901,9 @@ public:
     return &DSEG7_Classic_Bold_14;
   }
 
-  void drawGrouped(const char *s, int y, const GFXfont *f) {
+  // dx moves the centred value sideways (OFFLINE's estimate shares its line
+  // with a note); returns the x after its last glyph's advance
+  int drawGrouped(const char *s, int y, const GFXfont *f, int dx = 0) {
     // GFX wraps by default: an overlong value folded its last digit onto the
     // next line and landed on top of EPOC. Clipping is the lesser failure,
     // and fitFont below should prevent either.
@@ -3703,12 +3950,12 @@ public:
       // long path already handles
       int lead = glyphLeft(f, s[0]);
       int trail = glyphRightGap(f, s[strlen(s) - 1]);
-      int x = (200 - (n * adv - lead - trail)) / 2 - lead;
+      int x = (200 - (n * adv - lead - trail)) / 2 - lead + dx;
       if (x < 0) x = 0;
       display.setFont(f);
       display.setCursor(x, y);
       display.print(s);
-      return;
+      return x + n * adv;
     }
 
     int glyphs = (int)strlen(whole);          // dashes and minus signs count
@@ -3723,7 +3970,7 @@ public:
     char lastCh = frac[0] ? frac[strlen(frac) - 1]
                           : whole[strlen(whole) - 1];
     int trail = glyphRightGap(frac[0] ? sf : f, lastCh);
-    int x = (200 - (wholeW + fracW - lead - trail)) / 2 - lead;
+    int x = (200 - (wholeW + fracW - lead - trail)) / 2 - lead + dx;
     if (x < 0) x = 0;
 
     display.setFont(f);
@@ -3749,7 +3996,9 @@ public:
       display.setFont(sf);
       display.setCursor(x, y);
       display.print(frac);
+      x += (int)strlen(frac) * digitAdvance(sf);
     }
+    return x;
   }
 
   void centerText(const String &s, int y, const GFXfont *f) {
@@ -4315,6 +4564,8 @@ public:
   int64_t heightUtc(long h) {
     int64_t now = (int64_t)time(nullptr);
     if (now < 1700000000) { tmElements_t tn; RTC.read(tn); now = (int64_t)makeTime(tn); }
+    now -= offlineStaleSec();      // OFFLINE past the day: blockHeight is dated
+                                   // when it was seen, not now
     if (blockHeight <= 0) return now + (int64_t)((h - blockHeight) * 600.0);
     if (h >= blockHeight) {        // this epoch at its pace, then ten minutes
       long dh = h - blockHeight, toRet = 2016L - (blockHeight % 2016L);
@@ -5037,7 +5288,8 @@ public:
           // the blocks remaining are counted from the target height, so
           // adding them to the present would land the halving too early by
           // exactly the distance travelled.
-          int64_t utc = (int64_t)makeTime(currentTime) - settings.gmtOffset;
+          int64_t utc = (int64_t)makeTime(currentTime) - settings.gmtOffset
+                        - offlineStaleSec();   // OFFLINE past the day: from the block seen
           if (travelActive)                         // 64-bit: past 2038
             utc += (int64_t)((travelHeight - blockHeight) * (double)avgBlockSec);
           int64_t when = utc + (int64_t)(blocksLeft * (double)avgBlockSec);
@@ -5732,12 +5984,15 @@ public:
   // ON THE CABLE, DOCK CLOSED: the charging card stands in for the face body
   // (charge_state.h has the copy and the rules). JOE draws its own full
   // screen with no status row and never docks, so it keeps its face.
+  // OFFLINE: no card. Its [OPEN DOCK] cannot be kept (no dock while
+  // OFFLINE), and it would hold UP, so the faces and their buttons stay.
   bool chargeCardUp() {
-    return !inDocked && dispMode != M_JOE && chargeState() != CS_CELL;
+    return !inDocked && !offline() && dispMode != M_JOE && chargeState() != CS_CELL;
   }
   // DOWN on the card asks for the dock; dockedLoop() takes it as it takes a
   // button held at plug-in. Not RTC: it lives for this wake's draw only.
   bool dockAsked = false;
+  bool dockOffExit = false;   // the dock ended for OFFLINE, the cable still in
 
   // The card, under the status row the face has already drawn. Every number
   // on it comes from the watch's own state: the plug-in's time and start
@@ -6423,7 +6678,7 @@ public:
     display.setFullWindow();
     display.fillScreen(GxEPD_BLACK);
     display.setTextColor(GxEPD_WHITE);
-    bootCenter("SYNCING", 12, 2);
+    bootCenter(offlineTry ? "RECONNECTING" : "SYNCING", 12, 2);   // OFFLINE's try
     bootCenter("TO THE TIP", 32, 1);
     display.drawFastHLine(12, 48, 176, GxEPD_WHITE);
     for (int i = 0; i < SY_ROWS; i++) {
@@ -6473,10 +6728,14 @@ public:
     o[j] = 0;
   }
 
-  // the steps the fetch did not reach, and a moment to read it
-  void syncEnd(bool ok) {
+  // the steps the fetch did not reach, and a moment to read it. reconnect:
+  // OFFLINE's one try, where ok means it is over (and there is no "again"
+  // unless the wearer asks)
+  void syncEnd(bool ok, bool reconnect = false) {
     if (!syncOn) return;
-    bootCenter(ok ? "TICK TOCK NEXT BLOCK" : "WILL TRY AGAIN SHORTLY", 176, 1);
+    bootCenter(reconnect ? (ok ? "BACK ONLINE" : "STILL OFFLINE. HOLD UP TO RETRY")
+                         : (ok ? "TICK TOCK NEXT BLOCK" : "WILL TRY AGAIN SHORTLY"),
+               176, 1);
     display.display(true);
     delay(ok ? 900 : 2500);
     syncOn = false;
@@ -6768,6 +7027,7 @@ public:
     pinMode(UP_BTN_PIN, INPUT);
     if (heldFor(UP_BTN_PIN, 600)) {   // LONG UP, any face: fetch
       buzz(40, 2);                    // EVERYTHING now
+      if (offline()) offlineAskTry(); // OFFLINE: that is the one try
       forceFetch = true;
       fetchPending = true;            // and the corner reports it
       if (dispMode == M_WALT)         // (in WAL: rescan too)
@@ -6919,6 +7179,8 @@ public:
     // the hourly timer resets, so the next sample lands on a fresh hour.
     vlogWake = 0;
     loadVlog();
+    offlineOn = false;                      // flash has the real one
+    offPrevFace = -1; offCatchUp = 0;
     prefsLoaded = false;                    // NVS reloads the real ones
     haveDesc = false;                       // (and says if there is one)
     qrDrawnIdx = -1; qrPartials = 0;
@@ -6940,6 +7202,7 @@ public:
   // face, "~02:10  RETARGET ~-1.9%". All worked out from the height and the
   // measured pace, no radio; times are estimates. Returns how many.
   int nightAhead(char out[2][34]) {
+    if (offlineStale()) return 0;     // OFFLINE past the day: no times for tonight
     long h0 = estHeight();
     if (h0 <= 0) return 0;
     long windowSec = (long)minutesUntilHour(nightTo) * 60L;
@@ -7057,7 +7320,8 @@ public:
       centerSmall(line, night ? 126 : 136);
     }
     if (night) {
-      snprintf(line, 26, "RADIO OFF TO %02d:00", nightTo);
+      if (offline()) snprintf(line, 26, "OFFLINE: RADIO OFF");   // no 07:00
+      else snprintf(line, 26, "RADIO OFF TO %02d:00", nightTo);
       centerSmall(line, 146);
       // and what the chain does while you sleep (the cards wait for morning)
       char ahead[2][34];
@@ -7070,6 +7334,151 @@ public:
 
     display.drawRect(5, 186, 190, 13, fg());       // where the mode strip was
     centerSmall("ANY BUTTON WAKES", 189);
+  }
+
+  // OFFLINE's face: HGT while the radio is off by choice (offline_mode.h),
+  // REST's sibling (OP's and A's design, Dec 19). The hero is the block the
+  // watch last saw, dated under it; then the one thing worked out from it,
+  // labelled as an estimate, which stops a day after that block; then the
+  // rest of what it last saw, each saying so. EPOC, HALV and SUP are of the
+  // block seen, never of the estimate. tag: the corner, OFF and the age of
+  // the older of the block and the price (drawFaceBody). The caller sends it.
+  // offAge: what the corner would say on the cell (the cable puts CHG/USB
+  // there, and OFF moves into the top row)
+  void drawOfflineFace(const char *tag, long offAge) {
+    qrDrawnIdx = -1;
+    display.setFullWindow();
+    display.fillScreen(bg());
+    display.setTextColor(fg());
+    display.setFont(NULL);
+    display.setTextWrap(false);
+    // the built-in font set bold: struck twice, a pixel apart vertically (a
+    // pixel sideways runs the strokes of M and W together)
+    auto bold = [this](const char *s, int y) {
+      int x = (200 - (int)strlen(s) * 6) / 2;
+      display.setCursor(x, y);     display.print(s);
+      display.setCursor(x, y + 1); display.print(s);
+    };
+
+    // The top row: the local time where every face has it (OP, Dec 20), the
+    // battery beside it, what the battery has left (REST's figure) and the
+    // corner. The OFF tag is wider than REST's, so the hours go first, then
+    // the blocks, when they would meet it.
+    { time_t lt = makeTime(currentTime);           // the status row's clock
+      if (tzIndex > 0) {
+        time_t utc = lt - settings.gmtOffset;
+        lt = utc + tzOffsetSec(tzIndex, utc);
+      }
+      tmElements_t dt; breakTime(lt, dt);
+      char clk[6]; snprintf(clk, 6, "%02d:%02d", dt.Hour, dt.Minute);
+      display.setCursor(10, 3); display.print(clk); }
+    drawBattery(44, 3);
+    { int hl = hoursLeft();            // -1 on the cable: OFF takes its place
+      const int tagX = 188 - (int)strlen(tag) * 6, lx = 66;
+      char l[24] = "";
+      if (hl >= 0) {
+        char hb[12]; fmtHours(hb, 12, hl);
+        snprintf(l, 24, "~%ld BLK (%s)", blocksLeft(hl), hb);
+        if (lx + (int)strlen(l) * 6 + 6 > tagX) snprintf(l, 24, "~%ld BLK", blocksLeft(hl));
+      } else if (chargeState() != 0) offlineTag(l, sizeof l, offAge);
+      if (l[0] && lx + (int)strlen(l) * 6 + 6 <= tagX) { display.setCursor(lx, 3); display.print(l); }
+      display.setCursor(tagX, 3);
+      display.print(tag); }
+
+    bold("BWATCH IS CURRENTLY OFFLINE", 20);
+    centerSmall("LAST BLOCK SEEN", 33);
+    char line[40];
+    const long hA = heightStaleMinutes();
+    if (blockHeight > 0) {
+      char big[16]; snprintf(big, 16, "%ld", blockHeight);
+      drawGrouped(big, 75, fitFont(big));
+      display.setFont(NULL);
+      // AS OF the block's own fetch: the clock then, and the day past a day
+      time_t lt = makeTime(currentTime);
+      if (tzIndex > 0) {
+        time_t utc = lt - settings.gmtOffset;
+        lt = utc + tzOffsetSec(tzIndex, utc);
+      }
+      tmElements_t d; breakTime(lt - (time_t)hA * 60, d);
+      static const char *MON[12] = {"JAN","FEB","MAR","APR","MAY","JUN",
+                                    "JUL","AUG","SEP","OCT","NOV","DEC"};
+      if (hA < 1440) snprintf(line, sizeof line, "AS OF %02d:%02d", d.Hour, d.Minute);
+      else snprintf(line, sizeof line, "AS OF %s %d %02d:%02d",
+                    MON[(d.Month >= 1 && d.Month <= 12) ? d.Month - 1 : 0],
+                    d.Day, d.Hour, d.Minute);
+      centerSmall(line, 81);
+    } else {
+      drawGrouped("--", 75, &DSEG7_Classic_Bold_32);   // the watch's no-value
+      display.setFont(NULL);
+      centerSmall("NONE SEEN YET", 81);
+    }
+
+    centerSmall("CURRENT ESTIMATED HEIGHT", 95);
+    if (offlineEstShown(hA, blockHeight)) {
+      char est[16]; snprintf(est, 16, "%ld", estHeight());
+      char note[24]; offlineEstNote(note, sizeof note, estBlocksAhead(), estUncertainty());
+      const int gap = 6, noteW = (int)strlen(note) * 6;
+      int x = drawGrouped(est, 118, &DSEG7_Classic_Bold_14, -(gap + noteW) / 2);
+      display.setFont(NULL);
+      display.setCursor(x - glyphRightGap(&DSEG7_Classic_Bold_14, est[strlen(est) - 1]) + gap,
+                        112);
+      display.print(note);
+    } else {
+      centerSmall(blockHeight > 0 ? "NONE PAST 24H OFFLINE" : "NOTHING TO WORK FROM", 108);
+    }
+
+    // in USD whatever the face currency (OP's words): the rate fetchPrice
+    // keeps for USD, fxRate[0], the anchor every other currency comes from
+    const float usd = fxRate[0] > 0 ? fxRate[0] : (curIdx == 0 ? btcPrice : 0);
+    if (haveData && usd > 0) {
+      char g[20]; fmtGrouped((long long)(usd + 0.5f), g, sizeof g);
+      snprintf(line, sizeof line, "LAST USD PRICE SEEN: %s", g);
+    } else snprintf(line, sizeof line, "NO USD PRICE SEEN");
+    centerSmall(line, 125);
+
+    bold("MEMPOOL", 139);
+    // the chain row sets the two columns: FEE starts under EPOC, UNCONF
+    // ends under SUP (OP's alignment)
+    char row[40];
+    if (blockHeight > 0)
+      snprintf(row, sizeof row, "EPOC %d%%  HALV %d%%  SUP %.2f%%",
+               offlinePct(blockHeight, 2016L), offlinePct(blockHeight, 210000L),
+               supplyBTC(blockHeight) / supplyCapBTC() * 100.0);
+    else snprintf(row, sizeof row, "EPOC --  HALV --  SUP --");
+    char fee[24], unc[24];
+    { char fb[12]; fmtFee(fb, sizeof fb, fastFee);
+      if (fastFee > 0) snprintf(fee, sizeof fee, "FEE %s SAT/VB", fb);
+      else snprintf(fee, sizeof fee, "FEE --");
+      if (mempoolBlocks >= 100) snprintf(unc, sizeof unc, "UNCONF %.0f BLK", (double)mempoolBlocks);
+      else if (mempoolBlocks > 0) snprintf(unc, sizeof unc, "UNCONF %.1f BLK", (double)mempoolBlocks);
+      else snprintf(unc, sizeof unc, "UNCONF --"); }
+    // a wide fee beside a deep mempool can need more than the row: the
+    // columns widen (centred) rather than run into each other
+    const int rowW = (int)strlen(row) * 6;
+    int colW = rowW;
+    if ((int)(strlen(fee) + 1 + strlen(unc)) * 6 > colW) colW = (int)(strlen(fee) + 1 + strlen(unc)) * 6;
+    const int colX = (200 - colW) / 2;
+    display.setCursor(colX, 150); display.print(fee);
+    display.setCursor(colX + colW - (int)strlen(unc) * 6, 150); display.print(unc);
+    display.setCursor((200 - rowW) / 2, 162); display.print(row);
+    // the pace behind the estimate, and what OFFLINE gives up. The words are
+    // set with narrow spaces: at the font's own six this line runs to the
+    // glass's edges
+    if (blockHeight > 0)
+      snprintf(line, sizeof line, "PACE %.1f MIN/BLK / NO LIVE ALERTS", avgBlockSec / 60.0f);
+    else snprintf(line, sizeof line, "PACE -- / NO LIVE ALERTS");
+    { const int sp = 3;
+      int w = 0;
+      for (const char *c = line; *c; c++) w += (*c == ' ') ? sp : 6;
+      int x = (200 - w) / 2;
+      for (const char *c = line; *c; c++) {
+        if (*c == ' ') { x += sp; continue; }
+        display.drawChar(x, 174, *c, fg(), bg(), 1);
+        x += 6;
+      } }
+
+    display.drawRect(5, 186, 190, 13, fg());       // where the mode strip was
+    centerSmall("HOLD UP TO RECONNECT", 189);
   }
 
   // A full refresh, then the panel's high voltage OFF. The Watchy driver
@@ -7477,7 +7886,9 @@ public:
   // After every fetch: a person (or the watch) who crossed a round age since
   // the last check gets a card. A new person starts at their current age, so
   // adding someone does not replay every milestone they ever passed.
-  void checkAges() {
+  // quiet: the first fetch after OFFLINE (offlineCatchUp): a milestone the
+  // gap passed is marked reached, with no card and no buzz
+  void checkAges(bool quiet = false) {
     if (blockHeight <= 0 || travelActive) return;
     loadPeople();
     noteFirstHeight();
@@ -7492,7 +7903,7 @@ public:
       if (pplMile[who] == 0) { pplMile[who] = m ? (uint32_t)m : 1; dirty = true; continue; }
       if (m > (long long)pplMile[who]) {
         pplMile[who] = (uint32_t)m; dirty = true;
-        if (!(evQueue & EV_AGE)) {                 // one card at a time
+        if (!quiet && !(evQueue & EV_AGE)) {       // one card at a time
           evAgeWho = who; evAgeN = (uint32_t)m;
           fireEvent(EV_AGE);
           buzz(35, 2);
@@ -8623,6 +9034,7 @@ public:
   // minute wake, when wxMayTry() says so: never at night, in the cold,
   // docked, or on a button.
   void joeWeather() {
+    if (offline()) return;            // OFFLINE: not even the weather
     if (!wxMayTry(wxGate(WXP_JOE))) return;
     wxTry = (uint32_t)nowUtc64();
     unsigned long t0 = millis();
@@ -8938,7 +9350,7 @@ public:
         // picked up after a long rest: the face is stale, so refresh now
         // rather than making the wearer wait for the next slot
         // (not when the last tries failed: offline, the backoff decides)
-        if (wasIdle && failCount == 0) {
+        if (wasIdle && failCount == 0 && !offline()) {
           forceFetch = true; Serial.println("[accel] picked up");
         }
       }
@@ -8963,7 +9375,8 @@ public:
       // A restart has no data, so the first fetch (WiFi, then every
       // source: 10-20 s) runs before the face can draw. Say so on the boot
       // screen, or the last frame just sits there looking frozen.
-      if (!haveData || forceFetch) syncBegin();
+      // OFFLINE fetches nothing, so there is nothing to say.
+      if ((!haveData || forceFetch) && !offline()) syncBegin();
     }
     // wallet scans are slow (10 sequential TLS requests) — never do them
     // before the face is on screen. Render first, scan after (see the
@@ -9002,6 +9415,10 @@ public:
     // run out (a flash mid-demo, a minute after showing a face, was the
     // complaint), so the clean happens once the wrist is down
     if (timerWake && cleanNext && wakeMin >= awakeTill) { cleanNext = false; restExitFull = true; }
+    // OFFLINE's one try (a long UP, MENU > Reconnect) goes up on the sync
+    // screen, titled RECONNECTING: each step it reaches, and how it ends.
+    // Black, so the face after it is a full (maybeFetch)
+    if (offlineTry && !prePaint && !syncOn) { syncBegin(); paintedDark = true; }
     if (fetchPending && !prePaint && !syncOn) {   // the sync screen says it
       prePaint = true;
       drawWatchFace();                // corner reads FTCH; no fetch inside
@@ -9014,10 +9431,16 @@ public:
     }
     if (!prePaint) maybeFetch();
     syncOn = false;                   // a boot that did not fetch: no screen
+    // OFFLINE's try can hand the glass back to JOE, the face from before: it
+    // draws its own screen, full after the black sync screen
+    if (!prePaint && dispMode == M_JOE) { fullOnClose(); drawJoeFace(); return; }
     // the fetch may just have failed and backed the radio off: then the
     // wallet sweep waits too (unless the wearer asked), and the corner must
     // not say SCAN for a sweep that will not happen
-    if (!prePaint && walletScanArmed && !walletScanAsked && radioBackedOff()) {
+    // OFFLINE (radioBackedOff says so) holds even a sweep the wearer asked
+    // for: a reconnect that heard nothing leaves the radio off
+    if (!prePaint && walletScanArmed && (!walletScanAsked || offline()) &&
+        radioBackedOff()) {
       walletScanArmed = false;
       Serial.println("[wallet] sweep skipped: offline, backing off");
     }
@@ -9058,7 +9481,27 @@ public:
     // CAP is price x the fetched height: it needs both, and is as old as the
     // older of the two (Lead)
     const bool capFace = dispMode == M_MCAP;
+    // OFFLINE: OFF and the age of what the face shows, under the same rules
+    // as below (FEE, WAL, MKT and BSK make no age claim: OFF alone). The
+    // summary (HGT) shows the price too, so its age is the older of the two,
+    // as REST's AS OF is. A trip keeps TRVL: nothing on it is now.
+    const bool offNow = !travelActive && offline();
+    long offAge = -1;
+    if (offNow && !chainFace && dispMode != M_FMKT && dispMode != M_FBSK) {
+      long hA = blockHeight > 0 ? heightStaleMinutes() : -1;   // -1: none seen
+      long pA = haveData ? staleMinutes() : -1;
+      if (capFace)                 offAge = (hA < 0 || pA < 0) ? -1 : (hA > pA ? hA : pA);
+      else if (dispMode == M_HGHT) offAge = hA > pA ? hA : pA;
+      else if (heightFace)         offAge = hA;
+      else                         offAge = pA;
+    }
     if (walletScanArmed) strcpy(tag, "SCAN");
+    else if (offNow) {
+      // on the cable the charger's state, as it outranks OLD below (CHG/USB
+      // kept); the summary then carries OFF in its own top row
+      if (chargeState() != 0) strcpy(tag, chargeTag(chargeState()));
+      else offlineTag(tag, sizeof(tag), offAge);
+    }
     else if (captivePortal) strcpy(tag, "PRTL");  // a login page is in the way
     else if (travelActive) strcpy(tag, "TRVL");   // nothing here is now
     else if (fetchPending)
@@ -9103,10 +9546,14 @@ public:
     display.setCursor(188 - (int)strlen(tag) * 6, 3);
     display.print(tag);
     if (alarmsArmed()) drawBell(188 - (int)strlen(tag) * 6 - 9, 3);
-
     // On the cable with the dock closed, the charging card stands in for
-    // the face body (and the QR views); the status row above stays.
+    // the face body (and the QR views); the status row above stays. Never
+    // while OFFLINE (chargeCardUp), so never over the summary.
     const bool card = chargeCardUp();
+    // OFFLINE: HGT is the summary, the whole frame (it clears this row and
+    // draws REST's), REST's sibling
+    if (offNow && dispMode == M_HGHT) drawOfflineFace(tag, offAge);
+    else {                     // (the faces below are not re-indented)
 
     if (!card && dispMode == M_WALT && walletView > 0) {
       if (walletView == 2) drawLightning();
@@ -9229,7 +9676,8 @@ public:
         long targetH = (long)(era + 1 + t) * 210000L;
         long blocksLeft = targetH - estHeight();
         if (blocksLeft < 0) blocksLeft = 0;
-        int64_t utc = (int64_t)makeTime(currentTime) - settings.gmtOffset;
+        int64_t utc = (int64_t)makeTime(currentTime) - settings.gmtOffset
+                        - offlineStaleSec();   // OFFLINE past the day: from the block seen
         if (travelActive)                           // 64-bit: past 2038
           utc += (int64_t)((travelHeight - blockHeight) * (double)avgBlockSec);
         int64_t when = utc + (int64_t)secondsUntil(targetH);
@@ -9736,6 +10184,7 @@ public:
       display.drawFastHLine(tx + w + 4, 179, 194 - (tx + w + 4), fg()); }
     drawModeStrip();
     }                                  // end the face body (not the card)
+    }   // end the OFFLINE summary swap
     // the theme changed since the last paint (DOWN, or AUTO at its hours):
     // a whole-panel flip, which a partial refresh only half drives
     if (!prePaint && themeDark != paintedDark) restExitFull = true;
@@ -9825,7 +10274,8 @@ public:
     // pin DIRECTLY: the library's cached USB flag can go stale after
     // a charger flap, stranding a plugged watch in deep sleep. Ground
     // truth every wake means worst-case dock recovery is one minute.
-    if (!inDocked && guiState == WATCHFACE_STATE) {
+    // OFFLINE: no dock, whose whole job is the radio; the cable just charges
+    if (!inDocked && guiState == WATCHFACE_STATE && !offline()) {
       pinMode(USB_DET_PIN, INPUT);
       if (digitalRead(USB_DET_PIN) == 1) dockedLoop();
     }
@@ -9837,12 +10287,12 @@ public:
   // set once and left (eleven items in one list had become a scroll).
   static const int MENU_ROWS   = 8;        // 22 px a row from y 22: a ninth
                                            // row's descenders run off the panel
-  static const int MAIN_LEN = 6, MY_LEN = 8, SET_LEN = 7;
+  static const int MAIN_LEN = 7, MY_LEN = 8, SET_LEN = 7;
   // most used first; About, a status page, last
-  static const int MYWATCH_POS = 2, SETTINGS_POS = 4;
+  static const int MYWATCH_POS = 2, SETTINGS_POS = 4, OFFLINE_POS = 5;
   const char *const MAIN_ITEMS[MAIN_LEN] = {
     "Alarms", "Time Travel", "My Watch  >", "Setup Wallet", "Settings  >",
-    "About BWATCH"};
+    "Go Offline", "About BWATCH"};
   const char *const MY_ITEMS[MY_LEN] = {
     "Faces", "Currency", "Theme", "Night Hours", "Haptics", "Battery",
     "Privacy", "Birthdays"};
@@ -9896,15 +10346,18 @@ public:
     int first = (idx >= MENU_ROWS) ? idx - (MENU_ROWS - 1) : 0;
     for (int i = first; i < len && i < first + MENU_ROWS; i++) {
       int16_t yPos = 22 + 22 * (i - first);
+      // OFFLINE: the same row is the way back
+      const char *item = (!menuLevel && i == OFFLINE_POS && offline())
+                         ? "Reconnect" : items[i];
       display.setCursor(0, yPos);
       if (i == idx) {
-        display.getTextBounds(items[i], 0, yPos, &x1, &y1, &w, &h);
+        display.getTextBounds(item, 0, yPos, &x1, &y1, &w, &h);
         display.fillRect(x1 - 1, y1 - 10, 200, h + 15, fg());
         display.setTextColor(bg());
-        display.println(items[i]);
+        display.println(item);
       } else {
         display.setTextColor(fg());
-        display.println(items[i]);
+        display.println(item);
       }
     }
     if (menuLevel) {                       // where you are, and the way out
@@ -11717,6 +12170,7 @@ public:
     p.remove("cur"); p.remove("curOn");
     p.remove("bootPick");                           // back to Random
     p.remove("wxLat"); p.remove("wxLon"); p.remove("wxF");   // the weather's place
+    p.remove(OFFLINE_KEY); offlineOn = false;      // a sealed watch is online
     p.end();
     WiFi.persistent(true);                         // the radio's own stored
     WiFi.mode(WIFI_STA);                           // credentials too: erasing
@@ -11829,6 +12283,7 @@ public:
     display.setFont(NULL);
     if (ok && WiFi.status() == WL_CONNECTED) {
       saveNetwork(WiFi.SSID(), WiFi.psk());
+      if (offline()) offlineLeave(false);        // a network, asked for
       forceFetch = true; failCount = 0; nextTryWake = 0;
       buzz(50, 4);
       Serial.printf("[first] joined %s\n", WiFi.SSID().c_str());
@@ -11836,6 +12291,58 @@ public:
       Serial.println("[first] no network - DEMO until MENU > Setup WiFi");
     }
     WiFi.mode(WIFI_OFF); btStop();
+  }
+
+  // MENU > Go Offline. What it means, then a hold to mean it (as Ship Mode
+  // does). Entering lands on the OFFLINE summary; leaving it is a long UP on
+  // any face, MENU > Reconnect, or Settings > Setup WiFi.
+  void offlineScreen() {
+    guiState = APP_STATE;
+    pinMode(MENU_BTN_PIN, INPUT); pinMode(BACK_BTN_PIN, INPUT);
+    pinMode(UP_BTN_PIN, BTN_ACTIVE ? INPUT : INPUT_PULLUP);
+    pinMode(DOWN_BTN_PIN, INPUT);
+    waitAllRelease();
+    bool notSaved = false;
+    while (true) {
+      themeDark = darkNow();
+      display.setFullWindow();
+      display.fillScreen(bg());
+      display.setTextColor(fg());
+      display.setFont(NULL);
+      centerText("GO OFFLINE?", 12, NULL);
+      display.drawFastHLine(14, 26, 172, fg());
+      centerSmall("WI-FI AND PAYMENT WATCHING OFF", 40);
+      centerSmall("NO LIVE ALERTS", 54);
+      centerSmall("HEIGHT ESTIMATED UP TO 24H", 68);
+      centerSmall("HOLD UP TO RECONNECT", 96);
+      if (notSaved) centerSmall("NOT SAVED. TRY AGAIN", 140);
+      display.drawFastHLine(14, 168, 172, fg());
+      centerSmall("HOLD MENU TO ENTER", 176);
+      centerSmall("BACK TO CANCEL", 190);
+      display.display(true);
+
+      int p = waitForPress(60000);
+      if (p < 0) {
+        guiState = WATCHFACE_STATE;
+        RTC.read(currentTime);
+        showFaceFull();
+        return;
+      }
+      if (p == BACK_BTN_PIN) { waitAllRelease(); myShowMenu(menuIndex, false); return; }
+      if (p == MENU_BTN_PIN && heldFor(MENU_BTN_PIN, 800)) {
+        if (!offlineEnter()) {                     // flash said no: nothing
+          notSaved = true;                         // changed, and it says so
+          buzz(30, 6); waitAllRelease(); continue;
+        }
+        buzz(40, 2);                               // the short confirmation
+        waitAllRelease();
+        guiState = WATCHFACE_STATE;                // onto the summary
+        RTC.read(currentTime);
+        showFaceFull();
+        return;
+      }
+      waitAllRelease();                            // anything else: redraw
+    }
   }
 
   // MENU > Ship Mode. Says what will happen, shows the charge, and refuses
@@ -12549,15 +13056,21 @@ public:
 
   // Arithmetic only: called after every fetch and on the dock's own polls.
   // Returns true if anything fired.
+  // After OFFLINE each judges only a feed refreshed since (offCatchUp): the
+  // block and confirmations a fresh tip, the fee a fresh fee. A price alone
+  // validates neither (the price alerts judge only the answer itself:
+  // priceObserved). Online nothing is owed and all three judge as ever.
   bool checkAlarms() {
     bool fired = false;
-    if (alarmHeight > 0 && blockHeight > 0 && blockHeight >= alarmHeight) {
+    const bool tipOk = offlineFresh(offCatchUp, OFF_CU_TIP);
+    const bool feeOk = offlineFresh(offCatchUp, OFF_CU_FEE);
+    if (tipOk && alarmHeight > 0 && blockHeight > 0 && blockHeight >= alarmHeight) {
       evBlockH = alarmHeight;
       alarmHeight = 0;                   // a block alarm rings once
       savePrefs();
       fireEvent(EV_BLOCK); fired = true;
     }
-    if (feeAlarm > 0 && fastFee > 0) {
+    if (feeOk && feeAlarm > 0 && fastFee > 0) {
       uint16_t rearm = feeAlarm + (feeAlarm / 2 > 2 ? feeAlarm / 2 : 2);
       if (feeArmed && fastFee <= feeAlarm) {
         evFee = fastFee; evFeeAt = feeAlarm;
@@ -12568,7 +13081,7 @@ public:
         Serial.printf("[alarm] fee alarm re-armed (%.1f)\n", fastFee);
       }
     }
-    if (trackState == TRACK_ON && trackHeight > 0 && blockHeight >= trackHeight) {
+    if (tipOk && trackState == TRACK_ON && trackHeight > 0 && blockHeight >= trackHeight) {
       long n = blockHeight - trackHeight + 1;
       uint8_t stage = n >= 6 ? 6 : (n >= 3 ? 3 : 1);
       if (stage > trackShown) {          // a jump (say 0 -> 4 while resting)
@@ -13411,6 +13924,18 @@ public:
     display.setFont(&FreeMonoBold9pt7b);
     display.setTextColor(fg());
     display.setCursor(0, 30);
+    if (offline()) {                     // the radio stays off: the way back
+      display.println("Watch is offline.");   // is the one try, not this
+      display.println("");
+      display.println("Reconnect first:");
+      display.println("MENU > Reconnect");
+      display.println("or hold UP on a");
+      display.println("face.");
+      display.display(true);   // partial: no flash
+      delay(2500);
+      myShowMenu(menuIndex, false);
+      return;
+    }
     display.println("Syncing NTP...");
     display.display(true);   // partial: no flash
     bool ok = false;
@@ -13450,7 +13975,10 @@ public:
     display.println("networks...");
     display.display(true);   // partial: no flash
     // roam the whole keychain first (home, office, hotspot) — not just
-    // WiFiManager's single stored credential
+    // WiFiManager's single stored credential. OFFLINE: asking for this is
+    // asking for the radio, so it is the one try; a network joined here or
+    // on the setup page ends OFFLINE, and none leaves it as it was
+    offlineTry = true;
     bool ok = myConnectWiFi();
     WiFiManager wifiManager;
     if (!ok) {
@@ -13498,6 +14026,7 @@ public:
       }
     } else {
       saveNetwork(WiFi.SSID(), WiFi.psk());
+      if (offline()) offlineLeave(false);   // joined: OFFLINE is over
       forceFetch = true;   // proof of life: next face render fetches,
                            // so the user RETURNS to a LIVE watch and
                            // never wonders whether anything "saved"
@@ -13548,6 +14077,7 @@ public:
         delay(30);
       }
     }
+    offlineTry = false;
     WiFi.mode(WIFI_OFF); btStop();
     display.epd2.setBusyCallback(bwBusy);
     guiState = APP_STATE;
@@ -13562,7 +14092,12 @@ public:
       case 3: setupWallet(); break;                     // ends in our menu
       case 4: menuLevel = 2; menuIndex = 0;             // into Settings
               myShowMenu(menuIndex, false); break;
-      case 5: myShowAbout(); break;                     // state, not the radio
+      case OFFLINE_POS:                                 // Go Offline, or
+              if (!offline()) { offlineScreen(); break; }   // its one try:
+              offlineAskTry();                          // on the face, as a
+              guiState = WATCHFACE_STATE;               // long UP does
+              RTC.read(currentTime); showFaceFull(); break;
+      case 6: myShowAbout(); break;                     // state, not the radio
     } else if (menuLevel == 1) switch (menuIndex) {
       case 0: facesScreen(); break;                     // which faces cycle
       case 1: currencyScreen(); break;                  // the fiat it speaks
@@ -13685,6 +14220,9 @@ public:
                                   // must not strand the watch asleep
                                   // on the charger
       bool redraw = faceNow; faceNow = false;
+      // OFFLINE, entered from the dock's own menu (or the flag read back):
+      // the dock ends before its next poll, and the cable just charges
+      if (offline()) { dockOffExit = true; break; }
 
       // recheck the cell once a minute: as soon as it is near full, drop
       // modem sleep and give back the realtime dock
@@ -13723,16 +14261,26 @@ public:
         HTTPClient http; http.setConnectTimeout(4000);
         if (http.begin(c, TIP_URL) && http.GET() == 200) {
           long h = http.getString().toInt();
-          if (h >= 100000 && h > blockHeight) {
-            blockHeight = h; lastHeightWake = wakeMin;
-            if (buzzBlock) vibMotor(75, 4);
-            Serial.printf("[dock] block %ld\n", h);
-            if (markMoments()) redraw = true;   // a curiosity, here too
-            checkAges();                        // and a block birthday
-            extrasWant = true;     // fetch reward/miner AFTER the
-            lastExtrasTry = 0;     // extras indexer catches up — an
-                                   // instant fetch reads block N-1
-            redraw = true;
+          // the height held or a newer one: an observation of it. After
+          // OFFLINE even the same height closes the gap and frees the block
+          // and confirmation alarms (A, 962077b); a lower one certifies
+          // nothing (tipAnswered's rule). Only a new block moves the height,
+          // buzzes and looks for moments
+          if (h >= 100000 && h >= blockHeight) {
+            const bool newBlock = h > blockHeight;
+            if (newBlock) { blockHeight = h; lastHeightWake = wakeMin; }
+            offlineTipHeard();                  // after OFFLINE: the gap, seen
+            if (newBlock) {
+              if (buzzBlock) vibMotor(75, 4);
+              Serial.printf("[dock] block %ld\n", h);
+              if (markMoments()) redraw = true;   // a curiosity, here too
+              checkAges(offGapNow);               // and a block birthday
+              extrasWant = true;     // fetch reward/miner AFTER the
+              lastExtrasTry = 0;     // extras indexer catches up — an
+                                     // instant fetch reads block N-1
+              redraw = true;
+            } else if (offGapNow) checkAges(true);   // the gap's, quietly
+            offGapNow = false;
           }
         }
         http.end();
@@ -13886,6 +14434,9 @@ public:
           nextTryWake = wakeMin + (failCount > 3 ? 5 : 1);
           Serial.println("[dock] fetch FAIL, backing off");
         }
+        // its tip closed OFFLINE's gap (a failed price leg or not): the
+        // gap's birthdays, quietly
+        if (offGapNow) { checkAges(true); offGapNow = false; }
         redraw = true;
       }
 
@@ -13940,12 +14491,14 @@ public:
       }
       delay(50);
     }
-    Serial.println("[dock] exit (usb removed)");
+    Serial.println(dockOffExit ? "[dock] exit (OFFLINE)" : "[dock] exit (usb removed)");
     WiFi.mode(WIFI_OFF); btStop();
     inDocked = false;
     dockPriceMin = 0;               // the price's age: the last full fetch again
-    cableGone();                     // seen to go: the plug-in ends here, not
-                                     // at whatever sample comes next
+    if (!dockOffExit) cableGone();   // seen to go: the plug-in ends here, not
+                                     // at whatever sample comes next (OFFLINE:
+                                     // the cable is still in)
+    dockOffExit = false;
   }
 #endif
 
@@ -13993,6 +14546,9 @@ public:
   // Faces the wearer left out are skipped by BACK and missing from the strip.
   // There is always at least one: the Faces screen will not hide the last.
   bool faceShown(int m) {
+    // OFFLINE's summary is HGT's: there while OFFLINE, whatever the Faces
+    // screen says, which is left as the wearer set it
+    if (m == M_HGHT && !travelActive && offline()) return true;
     if (m == M_MEMP && travelActive) return false;   // no mempool then, or yet
     if ((m == M_FMKT || m == M_FBSK) && travelActive) return false;   // fiat: now only
     return !((faceHide >> m) & 1);

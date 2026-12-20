@@ -16,6 +16,7 @@ against #42 (9524d7a) or main (f5dbed1) it reproduces OP's Dec 18 sequence,
 Exit status: the number of failed checks.
 """
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -93,7 +94,7 @@ methods += "\n" + _entry.replace("  void dockedLoop() {", "  void dockEntry() {"
 # the dock's teardown, after its own debounced pin reads saw the cable go
 # (from its exit line to its end, unchanged)
 _d = src.index("  void dockedLoop() {")
-_t = src.index('    Serial.println("[dock] exit (usb removed)");', _d)
+_t = src.index('    Serial.println(dockOffExit ? "[dock] exit (OFFLINE)" : "[dock] exit (usb removed)");', _d)
 _e = src.index("\n  }\n", _t) + len("\n  }")
 methods += "\n  void dockTeardown() {\n" + src[_t:_e] + "\n"
 if "  bool cellVolts(float &v) {" in src:
@@ -123,6 +124,7 @@ pre = r'''
 #define BTN_ACTIVE 1
 #define M_WALT 8
 #define M_JOE 11
+#define M_HGHT 0
 static bool heldButton = false;     // a button held through the wake
 #define INPUT 0
 #define INPUT_PULLUP 1
@@ -223,6 +225,10 @@ struct W {
   // the buttons and the dock (stubs round the sketch's own methods)
   bool dockAsked = false, forceFetch = false, fetchPending = false, heldLong = false;
   bool plugInNow = false;           // the sketch's member: the cable first seen, no dock check since
+  bool dockOffExit = false;         // OFFLINE's dock exit (never here: the cable goes)
+  // OFFLINE (offline_mode.h): never set here, so the card, the buttons and
+  // the dock gate are as before
+  bool offline() { return false; } void offlineAskTry() {}
   bool pressRun = false;            // the sketch's member: this run began with a press
   // the face draw, stubbed round its wrapper: 0 leaves early (a QR view, an
   // event), 1 reaches the bottom and its dock gate
@@ -1218,7 +1224,7 @@ else:
     checks.append((False, "card: there is no charging card"))
 # Every observed disconnect ends the plug-in in one place
 checks.append(("      cableGone();\n" in extract("  int chargeState() {") and
-               "    cableGone();" in dock[dock.index('[dock] exit (usb removed)'):],
+               re.search(r"    (?:if \(!dockOffExit\) )?cableGone\(\);", dock[dock.index('[dock] exit (usb removed)'):]),
                "unplug: chargeState() and the dock's exit both end the plug-in through cableGone()"))
 # The hourly log samples the cell through cellVolts(), never after a check
 # made only before the sample
