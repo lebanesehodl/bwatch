@@ -70,10 +70,15 @@ static inline bool offlineEstShown(long heightAgeMin, long lastHeight) {
   return lastHeight > 0 && heightAgeMin >= 0 && heightAgeMin < OFFLINE_EST_MAX_MIN;
 }
 
-// What leaving OFFLINE still owes the fetches that hear the network (RTC
-// offCatchUp, set by offlineLeave): the wallet sweep, on the first that hears
-// it; the moments marked seen, on the first that takes a tip.
-enum { OFF_CU_WALLET = 1, OFF_CU_MOMENTS = 2 };
+// After OFFLINE every cached feed is stale until an answer refreshes it
+// (RTC offCatchUp, all set by the try before its fetch, or by a join): the
+// wallet, swept on the first fetch that hears the network; the tip, whose
+// first answer closes the gap (its moments marked seen) and lets the block
+// and confirmation alarms judge again; the fee, whose first answer lets the
+// fee alarm judge again. A price alone refreshes neither (A, Dec 20: per-feed
+// freshness). Online the bits are 0 and nothing waits.
+enum { OFF_CU_WALLET = 1, OFF_CU_TIP = 2, OFF_CU_FEE = 4, OFF_CU_ALL = 7 };
+static inline bool offlineFresh(uint8_t owed, uint8_t feed) { return (owed & feed) == 0; }
 
 // "(+38 BLK +/-6)": what the estimate adds to the last block seen. ahead and
 // err are estBlocksAhead() and estUncertainty(), both 0 while the last fetch

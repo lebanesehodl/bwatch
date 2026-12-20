@@ -61,7 +61,12 @@ int main() {
   check(!offlineEstShown(7 * 1440, 930145), "a week: none");
   check(!offlineEstShown(-1, 930145), "a negative age: none");
   check(OFFLINE_EST_MAX_MIN == 1440, "the day is estHeight()'s cap, 1440 min");
-  check(OFF_CU_WALLET != OFF_CU_MOMENTS && (OFF_CU_WALLET & OFF_CU_MOMENTS) == 0, "the catch-up's two parts are separate bits");
+  check((OFF_CU_WALLET & OFF_CU_TIP) == 0 && (OFF_CU_WALLET & OFF_CU_FEE) == 0 && (OFF_CU_TIP & OFF_CU_FEE) == 0 &&
+        OFF_CU_ALL == (OFF_CU_WALLET | OFF_CU_TIP | OFF_CU_FEE), "the owed feeds are separate bits; ALL is the three");
+  check(offlineFresh(0, OFF_CU_FEE) && offlineFresh(0, OFF_CU_TIP), "online (nothing owed): every feed fresh");
+  check(!offlineFresh(OFF_CU_ALL, OFF_CU_FEE) && !offlineFresh(OFF_CU_ALL, OFF_CU_TIP), "after OFFLINE: fee and tip owed");
+  check(offlineFresh(OFF_CU_TIP | OFF_CU_WALLET, OFF_CU_FEE) && !offlineFresh(OFF_CU_TIP | OFF_CU_WALLET, OFF_CU_TIP),
+        "a fee answer frees the fee only, not the tip");
 
   { char o[24];
     offlineEstNote(o, sizeof o, 38, 6);  check(!std::strcmp(o, "(+38 BLK +/-6)"), "note: +38 +/-6");

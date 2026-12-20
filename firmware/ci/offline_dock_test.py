@@ -17,6 +17,8 @@ What it holds (A's review of #60, Dec 20):
     watchdog cannot rejoin on the try and resume the polls while OFFLINE
     (520d2ec could);
   - with the cable pulled, the dock still ends as it always has (cableGone);
+  - after a price-only reconnect (the tip still owed), the dock's own tip
+    poll closes the gap before its markMoments, quietly;
   - OFFLINE when the dock is asked anyway: its own join refuses, nothing
     polls; back online (offlineLeave), the same dock opens and polls again;
   - OFFLINE before the dock is asked: dockedLoop() is never entered (the
@@ -73,8 +75,9 @@ static("!inDocked && guiState == WATCHFACE_STATE && !offline()" in tail,
 
 methods = "\n".join(body(s) for s in [
     "  bool loadOffline() {", "  bool storeOffline(bool on) {", "  bool offline() {",
-    "  bool offlineEnter() {", "  void offlineLeave() {", "  void offlineAskTry() {", "  bool myConnectWiFi() {",
-    "  void upPressed() {", "  void dockedLoop() {"])
+    "  bool offlineEnter() {", "  void offlineLeave(bool fetched) {", "  void offlineAskTry() {", "  bool myConnectWiFi() {",
+    "  bool offlineTipHeard() {", "  void upPressed() {", "  void dockedLoop() {"])
+methods = re.search(r"  static const int N_SUPMS = \d+;", src).group(0) + "\n" + methods   # the sketch's own
 
 cpp = r'''
 #include <cstdint>
@@ -170,7 +173,10 @@ struct Time { int Hour = 1, Minute = 0; };
 struct RTCT { void read(Time &t) { t.Minute = (int)((ms / 60000) % 60); } } RTC;
 
 struct Watch {
-  bool prefsLoaded = false, offlineOn = false; uint8_t offCatchUp = 0;
+  bool prefsLoaded = false, offlineOn = false, offGapNow = false; uint8_t offCatchUp = 0;
+  long curioSeen = 930145, retEpoch = 930145 / 2016, halvEra = 4, curioAtMoments = -1; uint32_t retStartT = 0;
+  bool retPending = false, halvPending = false, sawMillion = false, agesQuiet = false; int supMsDone = 0, agesCalls = 0;
+  long supMsHeight(int) { return 999999999L; }
   int8_t offPrevFace = -1;
   bool offlineTry = false, inDocked = false, dockNetDown = false, dockAsked = false, plugInNow = false,
        dockOffExit = false, forceFetch = false, fetchPending = false, captivePortal = false,
@@ -195,7 +201,8 @@ struct Watch {
   float batteryVolts() { return 4.1f; } float getBatteryVoltage() { return 4.1f; } float batteryPct() { return 0.9f; }
   void partialRefresh() {} void displayFull() {} void offIfFull() {}
   void saveNetwork(String, String) {} void rememberAp() {}
-  bool markMoments() { return false; } void checkAges() {} bool checkAlarms() { return false; }
+  bool markMoments() { curioAtMoments = curioSeen; return false; }
+  void checkAges(bool quiet = false) { ++agesCalls; agesQuiet = quiet; } bool checkAlarms() { return false; }
   bool dockPricePoll() { ++requests; return true; }
   long storeExtras(Stream &) { return blockHeight; }
   bool syncNTP() { ++requests; return true; }
@@ -257,11 +264,20 @@ int main() {
     check(!w.inDocked && requests == 0 && radioStarts == 0 && w.cableGones == 0,
           "OFFLINE, dock asked anyway: no join, no request, the cable's state kept");
     // ---- back online: the ordinary dock again ----
-    w.offlineLeave(); fresh(); nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120; step = 0;
+    w.offlineLeave(true); fresh(); nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120; step = 0;
     w.dockedLoop();
     std::snprintf(l, sizeof l, "reconnected: the dock opens and polls as before (%d requests), the cable pulled ends it",
                   requests);
     check(requests > 0 && !w.inDocked && w.cableGones == 1 && !w.offline(), l);
+  }
+  // ---- a price-only reconnect, then the dock: its own tip closes the gap first ----
+  { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120;
+    w.offCatchUp = OFF_CU_TIP | OFF_CU_FEE;              // what a price-only try leaves owed
+    w.dockedLoop();                                      // its tip poll answers 930200
+    std::snprintf(l, sizeof l, "price-only reconnect, then the dock: its tip closes the gap before markMoments "
+                  "(curioSeen %ld there), birthdays quiet, the fee still owed", w.curioAtMoments);
+    check(w.curioAtMoments == 930200 && w.agesCalls >= 1 && w.agesQuiet &&
+          w.offCatchUp == OFF_CU_FEE && w.blockHeight == 930200, l);
   }
   // ---- the cable pulled: the dock ends as it always has ----
   { fresh(); Watch w; pullAt = 30; w.dockedLoop();

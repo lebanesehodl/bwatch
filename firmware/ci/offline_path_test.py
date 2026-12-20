@@ -144,9 +144,9 @@ sw = body("  void mySetupWifi() {", code)
 static(sw.index("offlineTry = true;") < sw.index("myConnectWiFi()") and
        sw.count("offlineTry = false;") == 1 and sw.index("offlineTry = false;") > sw.rindex("runPortal("),
        "source: Setup WiFi is the one try, and ends it")
-static(sw.count("offlineLeave()") == 1, "source: a network joined in Setup WiFi ends OFFLINE")
+static(sw.count("offlineLeave(false)") == 1, "source: a network joined in Setup WiFi ends OFFLINE")
 fs = body("  void firstStartWifi() {", code)
-static("if (offline()) offlineLeave();" in fs, "source: a network joined on first start ends OFFLINE")
+static("if (offline()) offlineLeave(false);" in fs, "source: a network joined on first start ends OFFLINE")
 fw = body("  void factoryWipe() {", code)
 static("p.remove(OFFLINE_KEY);" in fw, "source: Ship Mode's wipe leaves the watch online")
 dm = body("  void dispatchMenu() {", code)
@@ -164,6 +164,16 @@ static("if (retEpoch == 0) { retEpoch = ep; return; }" in rc and "if (ep <= retE
 static("const float usd = fxRate[0] > 0 ? fxRate[0] : (curIdx == 0 ? btcPrice : 0);" in code and
        '"LAST USD PRICE SEEN: %s"' in code and "CUR_CODES[curIdx < NUM_CUR ? curIdx : 0], g" not in body("  void drawOfflineFace(const char *tag, long offAge) {", code),
        "source: the summary's last price is USD, whatever the face currency")
+fa = body("  bool fetchAll() {", code)
+static(fa.index('fastFee = doc["fastestFee"]') < fa.index('if (doc["fastestFee"].is<float>()) offlineFeeHeard();') < fa.index("const char *tips[2]")
+       and fa.index("tipAnswers++;") < fa.index("offlineTipHeard();") < fa.index("retargetCheck(mp, client);") < fa.index("halvingCheck(mp, client);"),
+       "source: fetchAll refreshes the fee after its answer and closes the gap with the tip, before the epoch and era checks")
+dl = body("  void dockedLoop() {", code)
+static(dl.index("blockHeight = h; lastHeightWake = wakeMin;") < dl.index("offlineTipHeard();") < dl.index("if (markMoments()) redraw = true;")
+       and "checkAges(offGapNow);" in dl and re.search(r"Serial\.println\(\"\[dock\] fetch FAIL, backing off\"\);\s*\}\s*if \(offGapNow\) \{ checkAges\(true\); offGapNow = false; \}", dl) is not None,
+       "source: the dock's own tip closes the gap before its markMoments; its birthdays go quietly then")
+static(code.count("offlineLeave(false)") == 2 and code.count("offlineLeave(true)") == 1 and "offlineLeave();" not in code,
+       "source: the joins (Setup WiFi, the first start) leave with everything owed; the try after its fetch")
 of = body("  void drawOfflineFace(const char *tag, long offAge) {", code)
 static("} else if (chargeState() != 0) offlineTag(l, sizeof l, offAge);" in of and "drawChargeCard" not in of,
        "source: on the cable the summary keeps OFF in its top row, and draws no charging card")
@@ -189,8 +199,9 @@ static(code.count("- offlineStaleSec();") == 2 and "now -= offlineStaleSec();" i
 
 methods = "\n".join(body(s) for s in [
     "  bool loadOffline() {", "  bool storeOffline(bool on) {", "  bool offline() {",
-    "  bool offlineEnter() {", "  void offlineLeave() {", "  void offlineAskTry() {",
-    "  bool offlineCatchUp(bool tip) {", "  bool offlineStale() {", "  long offlineStaleSec() {",
+    "  bool offlineEnter() {", "  void offlineLeave(bool fetched) {", "  void offlineAskTry() {",
+    "  void offlineCatchUp() {", "  bool offlineTipHeard() {", "  void offlineFeeHeard() {",
+    "  bool offlineStale() {", "  long offlineStaleSec() {",
     "  bool myConnectWiFi() {", "  void backOffRadio() {", "  bool radioBackedOff() {",
     "  void maybeFetch() {", "  void syncEnd(bool ok, bool reconnect = false) {",
     "  void upPressed() {", "  void walletToggleView() {", "  bool chargeCardUp() {",
@@ -284,7 +295,7 @@ struct Display { void display(bool) {} void fillRect(int, int, int, int, int) {}
 
 struct Watch {
   // RTC memory, as a deep-sleep wake keeps it
-  bool prefsLoaded = false, offlineOn = false; uint8_t offCatchUp = 0;
+  bool prefsLoaded = false, offlineOn = false, offGapNow = false; uint8_t offCatchUp = 0;
   int8_t offPrevFace = -1;
   uint32_t wakeMin = 1000, lastFetchMin = 990, lastHeightWake = 990, failCount = 0, nextTryWake = 0;
   uint32_t travelWake = 0, lastWalletMin = 0, lastNtpWake = 500;
@@ -317,19 +328,23 @@ struct Watch {
   std::set<long> curious;                // heights curiosity() names
   bool longUp = false, walletSet = true;
   // what the network gives a fetch that got through
-  bool answersPrice = false, answersTip = false, answersWallet = true, gapRecaps = false, diffCaughtUp = true;
+  bool answersPrice = false, answersTip = false, answersWallet = true, answersFee = false, diffCaughtUp = true;
+  float feeNow = 0;
   int tipStep = 3;                       // blocks a tip moves on
 
   void loadPrefs() { if (prefsLoaded) return; prefsLoaded = true; offlineOn = loadOffline(); }
   bool fetchAll() {                       // the real one starts the same way
     ++fetches; ntpAtFetch = lastNtpWake;
     if (!myConnectWiFi()) return false;
-    if (answersTip) { blockHeight += tipStep; lastHeightWake = wakeMin; tipAnswers++; }
-    if (answersPrice) haveData = true;
-    if (gapRecaps) { retPending = true; halvPending = true; }   // the epoch and era checks
+    if (answersPrice) haveData = true;               // fetchAll's order: price, fees, tip, epoch, era
+    if (answersFee) { fastFee = feeNow; offlineFeeHeard(); }
+    if (answersTip) { blockHeight += tipStep; lastHeightWake = wakeMin; tipAnswers++; offlineTipHeard(); }
     { long ep = blockHeight / 2016;                  // retargetCheck's gate, as the sketch has it
       if (blockHeight > 0) { if (retEpoch == 0) retEpoch = ep;
         else if (ep > retEpoch && diffCaughtUp) { retEpoch = ep; retPending = true; } } }
+    { long era = blockHeight / 210000;               // halvingCheck's (it needs no data to move)
+      if (blockHeight > 0) { if (halvEra == 0) halvEra = era;
+        else if (era > halvEra) { halvEra = era; halvPending = true; } } }
     return answersPrice;
   }
   bool fetchWallet() { ++sweeps; if (!myConnectWiFi()) return false; return answersWallet; }
@@ -486,7 +501,7 @@ int main() {
       std::snprintf(l, sizeof l, "back online after %s: the wallet swept once, the face back (%d sweeps, face %d)",
                     t.what, w.sweeps, w.dispMode);
       check(w.sweeps == 1 && w.lastWalletMin == w.wakeMin && w.dispMode == M_SATS && w.offPrevFace == -1 &&
-            w.offCatchUp == (t.tip ? 0 : OFF_CU_MOMENTS) && !w.walletScanArmed, l);
+            w.offCatchUp == ((t.tip ? 0 : OFF_CU_TIP) | OFF_CU_FEE) && !w.walletScanArmed, l);
       std::snprintf(l, sizeof l, "back online after %s: failCount %u", t.what, w.failCount);
       check(t.price ? (w.failCount == 0 && w.lastFetchMin == w.wakeMin) : w.failCount == 1, l);
     } else {
@@ -520,20 +535,20 @@ int main() {
     w.curious = {970970, 970971}; w.answersPrice = w.answersTip = true; w.tipStep = 3;   // tip 970972
     w.retPending = false; w.alarmHeight = 970971; w.feeAlarm = 20; w.feeArmed = true; w.fastFee = 12;
     w.watchAgeNow = 200000; w.pplMile[WATCH_WHO] = 100000;                            // a block birthday passed
-    w.gapRecaps = true;                   // the gap's retarget and halving, set in fetchAll
+    w.answersFee = true; w.feeNow = 12;   // the fees answer too
     w.answersWallet = true; w.dispMode = M_HGHT; w.offPrevFace = M_HGHT;
     w.pressRun = true; w.longUp = true; w.upPressed(); w.longUp = false;
     w.maybeFetch();
     std::snprintf(l, sizeof l, "reconnect 970969 -> 970972: no curiosity card for 970970/71 (%d), no recap (%d/%d)",
                   w.cards[EV_CURIO], w.cards[EV_RETG], w.cards[EV_HALV]);
     check(w.cards[EV_CURIO] == 0 && w.cards[EV_RETG] == 0 && w.cards[EV_HALV] == 0 &&
-          !w.retPending && !w.halvPending && w.curioSeen == 970972, l);
+          !w.retPending && !w.halvPending && w.curioSeen == 970972 && w.offCatchUp == 0, l);
     check(w.cards[EV_AGE] == 0 && w.pplMile[WATCH_WHO] == 200000,
           "reconnect: the block birthday the gap passed is marked reached, no card");
     check(w.cards[EV_BLOCK] == 1 && w.cards[EV_FEE] == 1,
           "reconnect: the block alarm (970971 <= 970972) and the fee alarm (12 <= 20) judge the fresh data");
     // the next fetch does not reach back into the gap, and the one after is ordinary
-    w.gapRecaps = false; wifiStatus = WL_IDLE; w.lastFetchMin = 0; w.evQueue = 0; wake(w);   // -> 970975
+    wifiStatus = WL_IDLE; w.lastFetchMin = 0; w.evQueue = 0; wake(w);   // -> 970975
     check(w.cards[EV_CURIO] == 0 && w.blockHeight == 970975,
           "the fetch after: no gap curiosity (970970/71) comes back with the next block");
     w.curious.insert(970978); wifiStatus = WL_IDLE; w.lastFetchMin = 0; w.evQueue = 0; wake(w);
@@ -559,13 +574,13 @@ int main() {
   }
   // ---- Setup WiFi's leave: the next fetch that hears the network catches up ----
   { flash(OFFLINE_YES); Watch w; w.offlineOn = w.offline(); w.offPrevFace = M_SUPL;
-    w.offlineLeave();                                    // Setup WiFi joined
+    w.offlineLeave(false);                               // Setup WiFi joined
     check(!w.offline() && nvs[OFFLINE_KEY] == OFFLINE_NO && w.offCatchUp && w.dispMode == M_SUPL,
           "Setup WiFi's leave: flash first, the face back, a catch-up owed");
     netThere = false; wifiStatus = WL_IDLE; w.forceFetch = true; w.curious = {930147};
     w.answersTip = false; w.maybeFetch();
     check(w.offCatchUp && w.sweeps == 0, "...a fetch that hears nothing keeps it owed");
-    netThere = true; wifiStatus = WL_IDLE; w.answersTip = true; w.tipStep = 3; w.forceFetch = true;
+    netThere = true; wifiStatus = WL_IDLE; w.answersTip = w.answersFee = true; w.tipStep = 3; w.forceFetch = true;
     w.maybeFetch();
     check(!w.offCatchUp && w.sweeps == 1 && w.cards[EV_CURIO] == 0, "...the next that hears it catches up");
   }
@@ -605,11 +620,53 @@ int main() {
     w.blockHeight = 970969; w.curioSeen = 970969; w.retEpoch = 970969 / 2016; w.halvEra = 4;
     w.curious = {970970, 970971}; w.answersPrice = true; w.answersTip = false; w.dispMode = M_HGHT;
     w.offlineAskTry(); w.maybeFetch();
-    check(!w.offline() && w.sweeps == 1 && w.offCatchUp == OFF_CU_MOMENTS,
-          "price-only reconnect: online, the wallet swept, the moments still owed");
+    check(!w.offline() && w.sweeps == 1 && w.offCatchUp == (OFF_CU_TIP | OFF_CU_FEE),
+          "price-only reconnect: online, the wallet swept, the tip and fee still owed");
     w.answersTip = true; w.tipStep = 3; wifiStatus = WL_IDLE; w.lastFetchMin = 0; wake(w);
-    check(w.cards[EV_CURIO] == 0 && w.offCatchUp == 0 && w.curioSeen == 970972 && w.sweeps == 1,
+    check(w.cards[EV_CURIO] == 0 && w.offCatchUp == OFF_CU_FEE && w.curioSeen == 970972 && w.sweeps == 1,
           "...the fetch that brings the tip: the gap's curiosities marked seen, no card, no second sweep");
+  }
+  // ---- Bitcoin's price-only recovery: cached fee, tip and confirmations judged by nothing ----
+  { flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE;
+    w.blockHeight = 930145; w.curioSeen = 930145; w.retEpoch = 930145 / 2016; w.halvEra = 4;
+    w.feeAlarm = 2; w.feeArmed = true; w.fastFee = 1;            // Bitcoin: cached fee 1, threshold 2
+    w.alarmHeight = 930140;                                       // a block alarm the cached tip passed
+    w.trackState = TRACK_ON; w.trackHeight = 930143; w.trackShown = 1;   // 3 conf by the cached tip
+    w.watchAgeNow = 200000; w.pplMile[WATCH_WHO] = 100000;        // a birthday the gap passed
+    w.answersPrice = true; w.dispMode = M_HGHT;                   // a price, no fee, no tip
+    w.offlineAskTry(); w.maybeFetch();
+    std::snprintf(l, sizeof l, "price-only recovery: online, and no fee/block/confirmation/age card (%d %d %d %d)",
+                  w.cards[EV_FEE], w.cards[EV_BLOCK], w.cards[EV_CONF], w.cards[EV_AGE]);
+    check(!w.offline() && w.cards[EV_FEE] == 0 && w.cards[EV_BLOCK] == 0 && w.cards[EV_CONF] == 0 &&
+          w.cards[EV_AGE] == 0 && w.feeArmed && w.alarmHeight == 930140 && w.trackShown == 1, l);
+    // a second price-only fetch: still nothing judged from the cache
+    wifiStatus = WL_IDLE; w.lastFetchMin = 0; wake(w);
+    check(w.cards[EV_FEE] == 0 && w.cards[EV_BLOCK] == 0 && w.cards[EV_CONF] == 0,
+          "...a second price-only fetch: still no card from the cached fee or tip");
+    // the fees answer (1, still under 2): the fee alarm judges that
+    w.answersFee = true; w.feeNow = 1; wifiStatus = WL_IDLE; w.lastFetchMin = 0; wake(w);
+    check(w.cards[EV_FEE] == 1 && w.cards[EV_BLOCK] == 0 && w.cards[EV_CONF] == 0,
+          "...a fee answer: the fee alarm judges it (1 <= 2); the tip's alarms still wait");
+    // the tip answers: the block alarm and the confirmations judge it
+    w.answersTip = true; w.tipStep = 1; w.evQueue = 0; wifiStatus = WL_IDLE; w.lastFetchMin = 0; wake(w);
+    check(w.cards[EV_BLOCK] == 1 && w.cards[EV_CONF] == 1 && w.cards[EV_AGE] == 0 && w.offCatchUp == 0,
+          "...a tip: the block alarm and the confirmations judge it; the gap's birthday stays quiet");
+  }
+  // ---- online, nothing owed: the alarms judge as ever (the cached fee included) ----
+  { flash(OFFLINE_NO); Watch w; netThere = true; wifiStatus = WL_IDLE; w.blockHeight = 930145;
+    w.feeAlarm = 2; w.feeArmed = true; w.fastFee = 1; w.answersPrice = true; w.haveData = true;
+    w.lastFetchMin = 0; wake(w);
+    check(w.cards[EV_FEE] == 1 && w.offCatchUp == 0, "online, never OFFLINE: the fee alarm judges as on ee9058e");
+  }
+  // ---- a reconnect across a halving and a caught-up retarget: no card ----
+  { flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE;
+    w.blockHeight = 1049998; w.curioSeen = 1049998; w.retEpoch = 1049998 / 2016; w.halvEra = 4;
+    w.answersPrice = w.answersTip = true; w.tipStep = 1000; w.diffCaughtUp = true;   // -> 1,050,998
+    w.offlineAskTry(); w.maybeFetch();
+    std::snprintf(l, sizeof l, "reconnect across the fifth halving and a retarget: no recap (%d/%d), era %ld",
+                  w.cards[EV_HALV], w.cards[EV_RETG], w.halvEra);
+    check(!w.offline() && w.cards[EV_HALV] == 0 && w.cards[EV_RETG] == 0 && !w.halvPending &&
+          !w.retPending && w.halvEra == 5, l);
   }
   // ---- Bitcoin's delayed retarget: the epoch's data lags the tip ----
   { flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE;
@@ -631,6 +688,27 @@ int main() {
     w.maybeFetch();
     check(w.fetches == 1 && !w.offline() && w.dispMode == M_JOE, "...heard: online, and JOE back");
   }
+  // ---- Setup WiFi (a join) ends OFFLINE: the reconciliation now, JOE or not ----
+  for (int f : {M_JOE, M_PRICE}) {
+    flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE;
+    w.answersPrice = w.answersTip = w.answersFee = true; w.feeNow = 30; w.lastNtpWake = 99;
+    w.dispMode = M_HGHT; w.offPrevFace = f;
+    w.offlineLeave(false);                           // mySetupWifi's own call, joined
+    std::snprintf(l, sizeof l, "Setup WiFi joined (face before %d): online, everything owed, the clock due, a fetch asked", f);
+    check(!w.offline() && w.offCatchUp == OFF_CU_ALL && w.lastNtpWake == 0 && w.forceFetch &&
+          w.dispMode == (f == M_JOE ? M_HGHT : f), l);
+    w.maybeFetch();                                  // the next face's draw (HGT for JOE)
+    std::snprintf(l, sizeof l, "...its fetch: data, the clock, the wallet, then the face %d (now %d)", f, w.dispMode);
+    check(w.fetches == 1 && w.ntpAtFetch == 0 && w.sweeps == 1 && w.offCatchUp == 0 &&
+          w.dispMode == f && w.offPrevFace == -1, l);
+  }
+  { flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true;
+    w.dispMode = M_JOE; w.offPrevFace = -1;          // OFFLINE, on JOE, no face kept
+    w.offlineLeave(false); w.maybeFetch();
+    check(w.fetches == 1 && w.sweeps == 1 && w.dispMode == M_JOE,
+          "Setup WiFi from JOE itself: the fetch runs (on HGT), then JOE");
+  }
+
   // ---- back online, the ordinary behaviour is back ----
   { flash(OFFLINE_YES); Watch w; w.charge = CS_CHARGING; netThere = true; wifiStatus = WL_IDLE;
     w.answersPrice = true; w.dispMode = M_PRICE;
@@ -639,6 +717,7 @@ int main() {
     check(!w.offline() && w.chargeCardUp(), "reconnected on the cable: the charging card is back");
     check(!w.radioBackedOff() && w.failCount == 0, "reconnected: no backoff held");
     w.feeAlarm = 20; w.feeArmed = true; w.fastFee = 12; w.evQueue = 0; int f0 = w.fetches;
+    w.answersFee = true; w.feeNow = 12;
     wifiStatus = WL_IDLE; w.lastFetchMin = 0; wake(w);
     check(w.fetches == f0 + 1 && w.cards[EV_FEE] == 1, "reconnected: the schedule fetches and the alarms judge again");
     wifiStatus = WL_IDLE;

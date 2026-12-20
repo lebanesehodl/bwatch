@@ -139,6 +139,7 @@ bool fullAnswers = false, lightAnswers = false;
 std::vector<uint32_t> fullAt;
 bool fetchAll() { fullAt.push_back(wakeMin); if (fullAnswers) haveData = true; return fullAnswers; }
 void markMoments() {}
+bool offGapNow = false; void checkAges(bool) {}   // OFFLINE's gap (offline_path_test)
 int fetchPrice(float *u) { *u = lightAnswers ? 100000 : 0; return lightAnswers ? PXP_COINBASE : PXP_NONE; }
 int observed = 0;
 void priceObserved(float, bool) { ++observed; }

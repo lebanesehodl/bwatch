@@ -912,10 +912,9 @@ RTC_DATA_ATTR bool     offlineOn     = false;        // OFFLINE (NVS OFFLINE_KEY
                                                      // through offline()
 RTC_DATA_ATTR int8_t   offPrevFace   = -1;           // the face before OFFLINE, back
                                                      // after a reconnect (-1: none)
-RTC_DATA_ATTR uint8_t  offCatchUp    = 0;            // left OFFLINE: OFF_CU_* still
-                                                     // owed, done by the fetches
-                                                     // that hear the network
-                                                     // (offlineCatchUp)
+RTC_DATA_ATTR uint8_t  offCatchUp    = 0;            // after OFFLINE: the OFF_CU_*
+                                                     // feeds not yet refreshed
+                                                     // (offline_mode.h)
 
 // A tap during a wallet scan used to be missed: pressedButton() reads the pins
 // at that instant, and it is only called once per address — between two HTTPS
@@ -1861,6 +1860,7 @@ public:
           fastFee = doc["fastestFee"]  | fastFee;   // float-safe
           medFee  = doc["halfHourFee"] | medFee;
           lowFee  = doc["hourFee"]     | lowFee;
+          if (doc["fastestFee"].is<float>()) offlineFeeHeard();   // a fee came
         }
       }
       const char *tips[2] = {TIP_URL, TIP_URL2};
@@ -1871,7 +1871,8 @@ public:
           if (h > blockHeight) blockHeight = h;   // only moves forward
           lastHeightWake = wakeMin;               // height-specific stamp
           tipAnswers++;                           // OFFLINE's try: a tip came
-          break;
+          offlineTipHeard();                      // after OFFLINE: the gap, seen
+          break;                                  // (before the epoch and era)
         }
       }
       retargetCheck(mp, client);                  // an epoch ended?
@@ -2471,8 +2472,10 @@ public:
     // OFFLINE: nothing is due, ever, and nothing counts as a failure; only
     // the one try the wearer asked for goes out
     if (offline() && !offlineTry) due = false;
-    bool catchUp = false;          // this fetch reconciles after OFFLINE
     if (due && (forceFetch || wakeMin >= nextTryWake)) {
+      // the try: every cached feed is stale now, and this fetch's own
+      // answers refresh theirs (offlineFeeHeard, offlineTipHeard)
+      if (offline() && offlineTry) offCatchUp = OFF_CU_ALL;
       // a tip answered in THIS fetch: counted by fetchAll itself, so a stamp
       // an earlier fetch left this minute neither counts nor hides one
       const uint32_t tipsBefore = tipAnswers;
@@ -2484,13 +2487,20 @@ public:
       const bool tried = offlineTry;
       if (tried) {
         offlineTry = false;
-        if (heard) offlineLeave();
+        if (heard) offlineLeave(true);
         restExitFull = true;      // the face after the black sync screen: full
       }
       // the first fetch that hears the network after OFFLINE (this try, or
-      // the one after Setup WiFi): the wallet, then the moments, quietly
-      if (heard && offCatchUp && !offline())
-        catchUp = offlineCatchUp(tipAnswers != tipsBefore);
+      // the one a join asked for): the wallet. The gap's moments went with
+      // the tip, inside fetchAll (offlineTipHeard)
+      if (heard && !offlineFresh(offCatchUp, OFF_CU_WALLET) && !offline())
+        offlineCatchUp();
+      // a join that ended OFFLINE on JOE ran this fetch on HGT: JOE again
+      if (!offline() && offPrevFace >= 0) {
+        int f = offPrevFace;
+        offPrevFace = -1;
+        if (dispMode == M_HGHT && f < NUM_MODES && faceShown(f)) leaveFace(f);
+      }
       syncEnd(tried ? !offline() : fok && blockHeight > 0, tried);
       if (fok) {
         lastFetchMin = wakeMin;
@@ -2523,11 +2533,14 @@ public:
       btcMcapB = btcPrice * supplyBTC(blockHeight) / 1e9;
 
     checkAlarms();                 // block, fee, confirmations: arithmetic
+                                   // (after OFFLINE, on refreshed feeds only)
 
-    // after OFFLINE the gap's moments were marked seen (offlineCatchUp), so
-    // markMoments() finds none of them; the block birthdays move on quietly
+    // after OFFLINE the gap's moments were marked seen with the tip
+    // (offlineTipHeard), so markMoments() finds none of them; the block
+    // birthdays move on quietly then, and while no tip has come since
     markMoments();                 // curiosities, a retarget
-    checkAges(catchUp);            // block birthdays: people, the watch
+    checkAges(offGapNow || !offlineFresh(offCatchUp, OFF_CU_TIP));
+    offGapNow = false;
 
     // the milestone: checked where a new height first becomes known; after
     // the curiosities, so it is the one left waiting on the glass
@@ -2649,6 +2662,8 @@ public:
   // (offline_mode.h), through the IDF calls like the rest flag: a read that
   // fails holds OFFLINE rather than starting the radio.
   bool offlineTry = false;   // this run: the one try the wearer asked for
+  bool offGapNow = false;    // this run: a tip just closed OFFLINE's gap
+                             // (offlineTipHeard): birthdays move on quietly
   uint32_t tipAnswers = 0;   // tips fetchAll has taken this run (the try's
                              // "heard": a count, never a minute stamp)
 
@@ -2705,16 +2720,28 @@ public:
   // The network was heard (the try, Setup WiFi, a first-start join): back to
   // the ordinary schedule. Flash first; if that fails this run is online
   // anyway (the wearer asked) and the next reset reads OFFLINE again, which
-  // the face says. The face from before comes back, and the first fetch
-  // that hears the network reconciles (offCatchUp, maybeFetch).
-  void offlineLeave() {
+  // the face says. The face from before comes back.
+  // fetched: the try, whose fetch has run and refreshed what it got. A join
+  // has fetched nothing: every feed is owed, and the fetch it asks for comes
+  // now, with the clock (lastNtpWake 0), on the next face. JOE fetches
+  // nothing, so a join that would land on JOE runs that fetch on HGT, and
+  // maybeFetch puts JOE back after it (offPrevFace kept).
+  void offlineLeave(bool fetched) {
     storeOffline(false);
     offlineOn = false;
     failCount = 0; nextTryWake = 0;    // no backoff carried in from before
-    offCatchUp = OFF_CU_WALLET | OFF_CU_MOMENTS;
+    if (!fetched) {
+      offCatchUp = OFF_CU_ALL;
+      lastNtpWake = 0;
+      forceFetch = true; fetchPending = true;
+    }
     int f = offPrevFace;
     offPrevFace = -1;
-    if (f >= 0 && f < NUM_MODES && faceShown(f)) leaveFace(f);
+    const bool back = f >= 0 && f < NUM_MODES && faceShown(f);
+    if (!fetched && (back ? f : dispMode) == M_JOE) {
+      if (dispMode != M_HGHT) leaveFace(M_HGHT);
+      offPrevFace = M_JOE;
+    } else if (back) leaveFace(f);
     Serial.println("[off] back online");
   }
   // A long UP or MENU > Reconnect: one try, now, on the sync screen. It
@@ -2730,36 +2757,37 @@ public:
     if (dispMode == M_JOE) leaveFace(M_HGHT);
     Serial.println("[off] reconnect: one try");
   }
-  // After OFFLINE, the fetches that hear the network, before their sync
-  // screen ends. Two parts, each done once (offCatchUp's bits):
-  //  - OFF_CU_WALLET, the first that hears it: one wallet sweep, whatever face
-  //    is up (fetchWallet commits only a whole one; a failed or cancelled
-  //    sweep leaves the balance as it was, stale and saying so);
-  //  - OFF_CU_MOMENTS, the first that takes a tip (a price alone leaves it
-  //    owed: the gap arrives with the tip): the curiosities, a supply
-  //    milestone, the retarget and halving the gap held, block 1,000,000 are
-  //    marked seen with no card. The epoch and era are taken as seen too, so
-  //    a recap whose data lags the tip is not a card one fetch later. Alarms
-  //    (block, fee, price, confirmations) judge the fresh data as ever; the
-  //    block birthdays move on quietly (checkAges). True: the moments were
-  //    done in this fetch.
-  bool offlineCatchUp(bool tip) {
-    if ((offCatchUp & OFF_CU_WALLET) && walletConfigured()) {
-      if (syncOn) {
-        display.fillRect(0, 172, 200, 14, GxEPD_BLACK);
-        bootCenter("THE WALLET...", 176, 1);
-        display.display(true);
-      }
-      scanCancelled = -1;
-      bool ok = fetchWallet();
-      if (ok) lastWalletMin = wakeMin;
-      scanCancelled = -1;              // a press only ends it: nothing to do
-      walletScanArmed = false;         // and the face's own sweep is not due
-      Serial.printf("[off] catch-up: wallet %s\n", ok ? "swept" : "left stale");
-    }
+  // After OFFLINE, the first fetch that hears the network, before its sync
+  // screen ends: one wallet sweep, whatever face is up (fetchWallet commits
+  // only a whole one; a failed or cancelled sweep leaves the balance as it
+  // was, stale and saying so).
+  void offlineCatchUp() {
     offCatchUp &= (uint8_t)~OFF_CU_WALLET;
-    if (!tip || !(offCatchUp & OFF_CU_MOMENTS)) return false;
-    offCatchUp &= (uint8_t)~OFF_CU_MOMENTS;
+    if (!walletConfigured()) return;
+    if (syncOn) {
+      display.fillRect(0, 172, 200, 14, GxEPD_BLACK);
+      bootCenter("THE WALLET...", 176, 1);
+      display.display(true);
+    }
+    scanCancelled = -1;
+    bool ok = fetchWallet();
+    if (ok) lastWalletMin = wakeMin;
+    scanCancelled = -1;                // a press only ends it: nothing to do
+    walletScanArmed = false;           // and the face's own sweep is not due
+    Serial.printf("[off] catch-up: wallet %s\n", ok ? "swept" : "left stale");
+  }
+
+  // After OFFLINE, the first tip that comes in (fetchAll, before its epoch
+  // and era checks; the dock's own poll, before its markMoments): the gap is
+  // over. Its curiosities, a supply milestone, the retarget and halving it
+  // held, block 1,000,000 are marked seen with no card, and the epoch and
+  // era are taken as this tip's, so a recap whose data lags it (retargetCheck
+  // waits for DIFF_URL to catch up) is no card a fetch later either. The
+  // block and confirmation alarms judge this tip; the block birthdays move on
+  // quietly (offGapNow, checkAges). True: the gap closed just now.
+  bool offlineTipHeard() {
+    if (offlineFresh(offCatchUp, OFF_CU_TIP) || blockHeight <= 0) return false;
+    offCatchUp &= (uint8_t)~OFF_CU_TIP;
     bool save = false;
     curioSeen = blockHeight;           // markMoments starts after the tip
     retPending = false; halvPending = false;
@@ -2767,13 +2795,18 @@ public:
       retEpoch = blockHeight / 2016L;        // next recap counts its days from
       retStartT = 0;                         // a start the slow tier reads again
     }
+    halvEra = blockHeight / 210000L;         // and its halving
     for (int i = 0; i < N_SUPMS; i++)
       if (supMsHeight(i) <= blockHeight && i > supMsDone) { supMsDone = i; save = true; }
     if (!sawMillion && blockHeight >= 1000000L) { sawMillion = true; save = true; }
     if (save) savePrefs();
+    offGapNow = true;
     Serial.println("[off] catch-up: the gap's moments marked seen");
     return true;
   }
+  // After OFFLINE, the first fee answer (fetchAll): the fee alarm may judge.
+  void offlineFeeHeard() { offCatchUp &= (uint8_t)~OFF_CU_FEE; }
+
   // OFFLINE past the estimate's day: the height is the block last seen, and
   // every projection from it is dated at that block, not now (estHeight,
   // heightUtc, HLV). The corner carries its age.
@@ -12238,7 +12271,7 @@ public:
     display.setFont(NULL);
     if (ok && WiFi.status() == WL_CONNECTED) {
       saveNetwork(WiFi.SSID(), WiFi.psk());
-      if (offline()) offlineLeave();             // a network, asked for
+      if (offline()) offlineLeave(false);        // a network, asked for
       forceFetch = true; failCount = 0; nextTryWake = 0;
       buzz(50, 4);
       Serial.printf("[first] joined %s\n", WiFi.SSID().c_str());
@@ -13011,15 +13044,21 @@ public:
 
   // Arithmetic only: called after every fetch and on the dock's own polls.
   // Returns true if anything fired.
+  // After OFFLINE each judges only a feed refreshed since (offCatchUp): the
+  // block and confirmations a fresh tip, the fee a fresh fee. A price alone
+  // validates neither (the price alerts judge only the answer itself:
+  // priceObserved). Online nothing is owed and all three judge as ever.
   bool checkAlarms() {
     bool fired = false;
-    if (alarmHeight > 0 && blockHeight > 0 && blockHeight >= alarmHeight) {
+    const bool tipOk = offlineFresh(offCatchUp, OFF_CU_TIP);
+    const bool feeOk = offlineFresh(offCatchUp, OFF_CU_FEE);
+    if (tipOk && alarmHeight > 0 && blockHeight > 0 && blockHeight >= alarmHeight) {
       evBlockH = alarmHeight;
       alarmHeight = 0;                   // a block alarm rings once
       savePrefs();
       fireEvent(EV_BLOCK); fired = true;
     }
-    if (feeAlarm > 0 && fastFee > 0) {
+    if (feeOk && feeAlarm > 0 && fastFee > 0) {
       uint16_t rearm = feeAlarm + (feeAlarm / 2 > 2 ? feeAlarm / 2 : 2);
       if (feeArmed && fastFee <= feeAlarm) {
         evFee = fastFee; evFeeAt = feeAlarm;
@@ -13030,7 +13069,7 @@ public:
         Serial.printf("[alarm] fee alarm re-armed (%.1f)\n", fastFee);
       }
     }
-    if (trackState == TRACK_ON && trackHeight > 0 && blockHeight >= trackHeight) {
+    if (tipOk && trackState == TRACK_ON && trackHeight > 0 && blockHeight >= trackHeight) {
       long n = blockHeight - trackHeight + 1;
       uint8_t stage = n >= 6 ? 6 : (n >= 3 ? 3 : 1);
       if (stage > trackShown) {          // a jump (say 0 -> 4 while resting)
@@ -13975,7 +14014,7 @@ public:
       }
     } else {
       saveNetwork(WiFi.SSID(), WiFi.psk());
-      if (offline()) offlineLeave();   // joined: OFFLINE is over
+      if (offline()) offlineLeave(false);   // joined: OFFLINE is over
       forceFetch = true;   // proof of life: next face render fetches,
                            // so the user RETURNS to a LIVE watch and
                            // never wonders whether anything "saved"
@@ -14212,10 +14251,12 @@ public:
           long h = http.getString().toInt();
           if (h >= 100000 && h > blockHeight) {
             blockHeight = h; lastHeightWake = wakeMin;
+            offlineTipHeard();                  // after OFFLINE: the gap, seen
             if (buzzBlock) vibMotor(75, 4);
             Serial.printf("[dock] block %ld\n", h);
             if (markMoments()) redraw = true;   // a curiosity, here too
-            checkAges();                        // and a block birthday
+            checkAges(offGapNow);               // and a block birthday
+            offGapNow = false;
             extrasWant = true;     // fetch reward/miner AFTER the
             lastExtrasTry = 0;     // extras indexer catches up — an
                                    // instant fetch reads block N-1
@@ -14373,6 +14414,9 @@ public:
           nextTryWake = wakeMin + (failCount > 3 ? 5 : 1);
           Serial.println("[dock] fetch FAIL, backing off");
         }
+        // its tip closed OFFLINE's gap (a failed price leg or not): the
+        // gap's birthdays, quietly
+        if (offGapNow) { checkAges(true); offGapNow = false; }
         redraw = true;
       }
 
