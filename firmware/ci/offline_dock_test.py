@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""OFFLINE entered while docked, on the host: the sketch's own dockedLoop().
+
+Taken out of BitcoinChronograph.ino unchanged: dockedLoop() (entry, loop and
+teardown), myConnectWiFi(), loadOffline(), storeOffline(), offline(),
+offlineEnter(), offlineAskTry() and upPressed(). Everything else the dock
+touches is a stub: the HTTP clients count every request they begin, the
+Wi-Fi join counts every radio start, the pins and the clock follow a script,
+and the dock's own menu (dockMenuSession) does what MENU > Go Offline does
+there, offlineEnter().
+
+What it holds (A's review of #60, Dec 20):
+  - docked and polling, MENU > Go Offline from the dock's menu ends the dock
+    at its next step: no request begins after it, the radio is off, the flag
+    is in flash, and the cable's state is left alone (no cableGone());
+  - a long UP the wearer had queued behind it never reaches the dock: the
+    watchdog cannot rejoin on the try and resume the polls while OFFLINE
+    (520d2ec could);
+  - with the cable pulled, the dock still ends as it always has (cableGone);
+  - OFFLINE before the dock is asked: dockedLoop() is never entered (the
+    face's gate), so nothing here runs.
+
+usage: offline_dock_test.py <sketch.ino> <sketch dir> <work dir> [c++]
+"""
+import os
+import re
+import subprocess
+import sys
+
+ino, sketch, work = sys.argv[1:4]
+cxx = sys.argv[4] if len(sys.argv) > 4 else os.environ.get("CXX", "c++")
+src = open(ino).read()
+code = "\n".join(re.sub(r"//.*$", "", l) for l in src.split("\n"))
+fails = []
+
+
+def static(ok, label):
+    print(("PASS " if ok else "FAIL ") + label)
+    if not ok:
+        fails.append(label)
+
+
+def body(sig, text=src):
+    a = text.index(sig)
+    depth, i, started = 0, a, False
+    while True:
+        c = text[i]
+        if c == "{":
+            depth += 1; started = True
+        elif c == "}":
+            depth -= 1
+            if started and depth == 0:
+                return text[a:i + 1]
+        elif c == "/" and text[i + 1] == "/":
+            i = text.index("\n", i) - 1
+        elif c == '"':
+            i += 1
+            while text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c == "'":
+            i += 1
+            while text[i] != "'":
+                i += 2 if text[i] == "\\" else 1
+        i += 1
+
+
+tail = src[src.index("    #ifdef ARDUINO_ESP32S3_DEV\n    // on USB power, hand over"):]
+tail = tail[:tail.index("dockedLoop();") + 20]
+static("!inDocked && guiState == WATCHFACE_STATE && !offline()" in tail,
+       "source: the face's tail opens no dock while OFFLINE")
+
+methods = "\n".join(body(s) for s in [
+    "  bool loadOffline() {", "  bool storeOffline(bool on) {", "  bool offline() {",
+    "  bool offlineEnter() {", "  void offlineAskTry() {", "  bool myConnectWiFi() {",
+    "  void upPressed() {", "  void dockedLoop() {"])
+
+cpp = r'''
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <functional>
+#include "offline_mode.h"
+#include "charge_state.h"
+#include "event_queue.h"
+typedef int esp_err_t; typedef uint32_t nvs_handle_t;
+enum { ESP_OK = 0, ESP_ERR_NVS_NOT_FOUND = 0x1102 };
+enum { NVS_READONLY, NVS_READWRITE };
+static std::map<std::string, uint8_t> nvs;
+esp_err_t nvs_open(const char *, int, nvs_handle_t *h) { *h = 1; return ESP_OK; }
+esp_err_t nvs_get_u8(nvs_handle_t, const char *k, uint8_t *v) {
+  auto it = nvs.find(k); if (it == nvs.end()) return ESP_ERR_NVS_NOT_FOUND; *v = it->second; return ESP_OK; }
+esp_err_t nvs_set_u8(nvs_handle_t, const char *k, uint8_t v) { nvs[k] = v; return ESP_OK; }
+esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
+void nvs_close(nvs_handle_t) {}
+const char *esp_err_to_name(esp_err_t) { return "ERR"; }
+
+enum { WL_IDLE = 0, WL_CONNECTED = 3, WIFI_OFF = 0, WIFI_STA = 1 };
+enum { M_HGHT, M_MEMP, M_PRICE, M_SATS, M_MCAP, M_FEES, M_SUPL, M_HALV,
+       M_WALT, M_FMKT, M_FBSK, M_JOE, NUM_MODES };
+enum { MENU_BTN_PIN = 7, BACK_BTN_PIN = 6, UP_BTN_PIN = 0, DOWN_BTN_PIN = 8, USB_DET_PIN = 21,
+       CHG_STAT_PIN = 10, BTN_ACTIVE = 0, INPUT = 0, INPUT_PULLUP = 2 };
+#define FETCH_EVERY_MIN 15
+#define PARTIALS_BEFORE_FULL 30
+#define DRAWN_CARD 100
+#define LN_REQUEST_SATS 0
+#define TIP_URL "https://mempool.space/api/blocks/tip/height"
+#define ESPLORA_BASE "https://mempool.space/api/address/"
+struct SerialT { void begin(int) {} void println(const char *) {} void printf(const char *, ...) {} } Serial;
+// the script: time, the cable and the buttons
+static unsigned long ms = 0;
+static int step = 0;                         // dock steps seen (each reads the cable)
+static int pullAt = 1 << 30;                 // the step at which the cable goes
+static std::map<int, int> pressAt;           // step -> pin held for that step
+static int requests = 0, requestsAtEntry = -1, radioStarts = 0;
+static bool netThere = true;
+static int wifiStatus = WL_IDLE;
+unsigned long millis() { return ms += 1000; }
+void delay(unsigned long n) { ms += n; }
+void pinMode(int, int) {}
+int digitalRead(int pin) {
+  if (pin == USB_DET_PIN) { ++step; return step >= pullAt ? 0 : 1; }
+  auto it = pressAt.find(step);
+  if (it != pressAt.end() && it->second == pin) return BTN_ACTIVE;
+  return 1;
+}
+void btStop() {}
+struct String {
+  std::string s; String(const char *c = "") : s(c) {} String(const std::string &x) : s(x) {}
+  String operator+(const String &o) const { return String(s + o.s); }
+  int toInt() const { return 930200; } size_t length() const { return s.size(); }
+  const char *c_str() const { return s.c_str(); }
+};
+String operator+(const char *a, const String &b) { return String(std::string(a) + b.s); }
+struct WiFiT {
+  int status() { return wifiStatus; }
+  void mode(int m) { if (m == WIFI_STA) ++radioStarts; else wifiStatus = WL_IDLE; }
+  void begin(const char *, const char *, int, const uint8_t *) { ++radioStarts; }
+  void disconnect() {}
+  void setSleep(bool) {}
+  const uint8_t *BSSID() { static uint8_t b[6]; return b; }
+  int channel() { return 6; }
+  String SSID() { return String("home"); } String psk() { return String("pw"); }
+} WiFi;
+struct WiFiMulti {
+  void addAP(const char *, const char *) {}
+  int run(int) { if (netThere) wifiStatus = WL_CONNECTED; return wifiStatus; }
+};
+struct Watchy { static bool connectWiFi() { ++radioStarts; return false; } };
+struct WiFiClientSecure { void setInsecure() {} };
+struct Stream {};
+struct HTTPClient {
+  void setConnectTimeout(int) {}
+  bool begin(WiFiClientSecure &, const String &) { ++requests; return true; }
+  bool begin(WiFiClientSecure &, const char *) { ++requests; return true; }
+  int GET() { return 200; }
+  String getString() { return String("930200"); }
+  Stream &getStream() { static Stream st; return st; }
+  void end() {}
+};
+struct JsonVar { template <class T> T operator|(T d) const { return d; }
+  JsonVar operator[](const char *) const { return JsonVar(); } };
+struct JsonDocument { JsonVar operator[](const char *) const { return JsonVar(); } };
+int deserializeJson(JsonDocument &, const String &) { return 0; }
+struct ESPT { unsigned getFreeHeap() { return 100000; } } ESP;
+struct Time { int Hour = 1, Minute = 0; };
+struct RTCT { void read(Time &t) { t.Minute = (int)((ms / 60000) % 60); } } RTC;
+
+struct Watch {
+  bool prefsLoaded = false, offlineOn = false, offCatchUp = false;
+  int8_t offPrevFace = -1;
+  bool offlineTry = false, inDocked = false, dockNetDown = false, dockAsked = false, plugInNow = false,
+       dockOffExit = false, forceFetch = false, fetchPending = false, captivePortal = false,
+       vigilPending = false, buzzBlock = false, buttonWake = false, justFull = false, longUp = false;
+  uint32_t wakeMin = 1000, lastFetchMin = 990, lastHeightWake = 990, failCount = 0, nextTryWake = 0,
+           lastNtpWake = 990, dockPriceMin = 0;
+  long blockHeight = 930145;
+  uint32_t lastWalletMin = 0; float mempoolBlocks = 0; long long lastTxSats = 0; uint64_t walletSats = 0;
+  bool haveWallet = false;
+  int dispMode = M_PRICE, drawnMode = 0, facePartials = 0, walletView = 0, recvIndex = 0, charge = CS_FULL;
+  ev_t evQueue = 0, evShown = 0;
+  long long evPaySats = 0; bool evPayLn = false;
+  char lnVerify[8] = "", lnInvoice[8] = "";
+  char wifiSsid[3][33] = {"home", "", ""}, wifiPass[3][65] = {"pw", "", ""};
+  char fastSsid[33] = ""; uint8_t fastBssid[6] = {}; uint8_t fastChan = 0;
+  Time currentTime;
+  int cableGones = 0, menus = 0, faces = 0, enteredAt = -1;
+  std::function<void(Watch &)> onMenu;
+
+  void loadPrefs() { if (prefsLoaded) return; prefsLoaded = true; offlineOn = loadOffline(); }
+  int chargeState() { return charge; }
+  float batteryVolts() { return 4.1f; } float getBatteryVoltage() { return 4.1f; } float batteryPct() { return 0.9f; }
+  void partialRefresh() {} void displayFull() {} void offIfFull() {}
+  void saveNetwork(String, String) {} void rememberAp() {}
+  bool markMoments() { return false; } void checkAges() {} bool checkAlarms() { return false; }
+  bool dockPricePoll() { ++requests; return true; }
+  long storeExtras(Stream &) { return blockHeight; }
+  bool syncNTP() { ++requests; return true; }
+  bool fetchAll() { ++requests; if (!myConnectWiFi()) return false; return true; }
+  bool qrOnGlass() { return false; } bool isDemoWallet() { return true; } bool lnSettled() { return false; }
+  void drawLnPaid(long) {} void fireEvent(ev_t, bool = false) {} void armTracking(const char *) {}
+  String walletAddr(int) { return String(""); } void savePrefs() {}
+  int pressedNow() { return -1; } bool eventPress(int) { return false; }
+  void drawWatchFace() { ++faces; }
+  bool backPressed() { return false; } void downPressed() {}
+  void waitRelease(int) {}
+  bool menuHoldClean() { return false; }
+  void dockMenuSession() { ++menus; if (onMenu) onMenu(*this); }
+  void cableGone() { ++cableGones; }
+  void vibMotor(int, int) {}
+  bool heldFor(int, unsigned long) { return longUp; }
+  void buzz(int, int) {}
+  void leaveFace(int to) { dispMode = to; }
+  int nextFace(int f) { return (f + 1) % NUM_MODES; }
+  uint32_t walletEveryMin() { return 30; }
+  bool chargeCardUp() { return false; }
+'''
+
+post = r'''
+};
+
+static int checks = 0, failed = 0;
+static void check(bool ok, const char *what) {
+  ++checks;
+  if (!ok) { ++failed; std::printf("FAIL %s\n", what); }
+}
+static void fresh() { nvs.clear(); ms = 0; step = 0; pullAt = 1 << 30; pressAt.clear(); requests = 0;
+                      requestsAtEntry = -1; radioStarts = 0; netThere = true; wifiStatus = WL_IDLE; }
+
+int main() {
+  char l[200];
+  // ---- docked and polling, then MENU > Go Offline from the dock's menu ----
+  { fresh(); Watch w;
+    pressAt[40] = MENU_BTN_PIN;                    // the dock's menu, at step 40
+    for (int k = 41; k < 400; k += 7) pressAt[k] = UP_BTN_PIN;   // then long UPs, queued
+    w.onMenu = [](Watch &x) { requestsAtEntry = requests; x.enteredAt = step; x.offlineEnter(); x.longUp = true; };
+    pullAt = 600;                                 // the cable stays in past all of it
+    w.dockedLoop();
+    std::snprintf(l, sizeof l, "docked: polls ran before Go Offline (%d requests by step 40)", requestsAtEntry);
+    check(requestsAtEntry > 0 && w.menus == 1, l);
+    std::snprintf(l, sizeof l, "Go Offline in the dock: no request after it (%d -> %d), ended at step %d",
+                  requestsAtEntry, requests, step);
+    check(requests == requestsAtEntry && step <= w.enteredAt + 1, l);
+    check(!w.inDocked && wifiStatus != WL_CONNECTED && !w.dockOffExit,
+          "Go Offline in the dock: the dock is over, the radio off");
+    check(nvs[OFFLINE_KEY] == OFFLINE_YES && w.offline() && !w.offlineTry,
+          "Go Offline in the dock: OFFLINE in flash, and no try was taken from a queued long UP");
+    check(w.cableGones == 0, "Go Offline in the dock: the cable's state is left alone (no cableGone())");
+  }
+  // ---- the cable pulled: the dock ends as it always has ----
+  { fresh(); Watch w; pullAt = 30; w.dockedLoop();
+    check(!w.inDocked && w.cableGones == 1 && !w.offline(), "online, cable pulled: cableGone(), as before");
+  }
+  std::printf("offline_dock_test: %d checks, %d failed\n", checks, failed);
+  return failed ? 1 : 0;
+}
+'''
+
+cpp = cpp + methods.replace("  void dockedLoop() {", "  void dockedLoop() {", 1) + post
+os.makedirs(work, exist_ok=True)
+cpp_path = os.path.join(work, "offline_dock_test.cpp")
+exe = os.path.join(work, "offline_dock_test")
+open(cpp_path, "w").write(cpp)
+subprocess.run([cxx, "-std=c++11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                "-Wno-unused-variable", "-Wno-format-truncation", "-I", sketch, cpp_path, "-o", exe], check=True)
+r = subprocess.run([exe])
+if fails:
+    print("offline_dock_test: %d source checks failed" % len(fails))
+sys.exit(1 if (fails or r.returncode) else 0)

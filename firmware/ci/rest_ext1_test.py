@@ -92,7 +92,7 @@ enum { WATCHFACE_STATE, MAIN_MENU_STATE, APP_STATE, TEMP_OK = 0, TEMP_HOT = 1, T
        MENU_BTN_MASK = 1, BACK_BTN_MASK = 2, UP_BTN_MASK = 4, DOWN_BTN_MASK = 8,
        ACC_INT_MASK = 16, BTN_PIN_MASK = 15, BTN_ACTIVE = 0, INPUT = 0, INPUT_PULLUP = 1,
        PRESS_GRACE_MIN = 5, OPT_HAPTICS = 0, OPT_BATTERY = 1, OPT_PRIVACY = 2,
-       WAL_DWELL_MS = 3000, WIFI_OFF = 0, MAIN_LEN = 6 };
+       WAL_DWELL_MS = 3000, WIFI_OFF = 0, MAIN_LEN = 7, OFFLINE_POS = 5 };
 
 static int sReason, sCause, sUsb, sCold;
 static bool sForce;               // EXT1 after a reset: not what IDF v4.4.7 does
@@ -234,6 +234,8 @@ struct Watch {
   void themeScreen() {} void hourWindowScreen(int) {} void optionsScreen(int) {}
   void birthdaysScreen() {} void setTime() {} void showTimezone() {}
   void mySetupWifi() {} void showNetworks() {} void startScreenScreen() {} void shipModeScreen() {}
+  // OFFLINE (offline_mode.h): not offline here, so Go Offline is a screen
+  bool offline() { return false; } void offlineScreen() {} void offlineAskTry() {}
   void myShowMenu(int, bool) { n.menus++; guiState = MAIN_MENU_STATE; }
   int levelPos() { return 4; } int bg() { return 0; } int fg() { return 1; }
   bool myConnectWiFi() { n.radio++; return false; }
