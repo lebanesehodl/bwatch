@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BWATCH News</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="canonical" href="https://bwatch.xyz/news/">
+<meta name="description" content="BWATCH News. A short radio news show, seven times a day, with a Bitcoin segment. Read by AI anchors.">
+<meta property="og:title" content="BWATCH News">
+<meta property="og:description" content="A short radio news show, seven times a day.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://bwatch.xyz/news/">
+<style>
+/* The site's own Archivo files, as on every other page: no font CDN. */
+@font-face{font-family:"Archivo";src:url("/fonts/archivo-600.woff2") format("woff2");font-weight:600;font-style:normal;font-display:swap}
+@font-face{font-family:"Archivo";src:url("/fonts/archivo-500.woff2") format("woff2");font-weight:500;font-style:normal;font-display:swap}
+:root{color-scheme:light dark;--bg:light-dark(#f3f1ec,#12110d);--box:light-dark(#eae7df,#1d1c17);--ink:light-dark(#12110d,#f3f1ec);--soft:light-dark(#5a5850,#aaa79c);--line:light-dark(#d2cfc2,#3a382f);--hot:light-dark(#c42a06,#ff6a47);--mono:ui-monospace,'SF Mono',Menlo,Consolas,'DejaVu Sans Mono',monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip;padding-bottom:150px}
+h1,h2,h3,p,ul,dl,dd{margin:0;padding:0}ul{list-style:none}a{color:inherit;text-underline-offset:3px}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:0;padding:0;cursor:pointer;min-height:44px}
+:focus-visible{outline:3px solid #ff3d14;outline-offset:2px}
+.page{max-width:800px;margin:auto;padding-inline:20px}
+.mono,time,.meta{font-family:var(--mono);font-size:13px}.soft{color:var(--soft)}
+header{display:flex;align-items:center;gap:12px;padding-block:18px 14px}
+.b{--h:calc(clamp(22px,4.4vw,31px)*.69 + 17px);width:calc(var(--h)*.84);align-self:stretch;border-radius:4px;background:#ff3d14;color:#fff;display:grid;place-items:center;font:700 calc(var(--h)*.68)/1 Archivo,sans-serif;text-decoration:none;flex:none}
+h1{font-size:clamp(22px,4.4vw,31px);line-height:1;font-stretch:112%;font-weight:700;letter-spacing:-.02em;text-transform:uppercase}.nm{margin-right:auto}.nm p{font-size:14px;line-height:1.2;color:var(--soft);margin-top:7px}.nm h1,.nm p{text-box:trim-both cap alphabetic}.nm a{text-decoration:none}.nm a:hover{text-decoration:underline}@supports not (text-box:trim-both cap alphabetic){.nm p{margin-top:0}.b{--h:calc(clamp(22px,4.4vw,31px)*.89 + 11px);align-self:end;height:var(--h);margin-bottom:4.3px}}
+#lamp{border:1px solid var(--line);padding:4px 10px}.on #lamp{background:#e0310a;border-color:#e0310a;color:#fff}
+.mk{display:flex;justify-content:space-between;gap:10px 14px;border-block:1px solid var(--ink);padding-block:10px}
+.mk div{display:grid;grid-template-columns:auto auto;gap:0 7px;align-content:start;font-size:14px}.mk dt{color:var(--soft)}.mk dd{font-weight:700;font-variant-numeric:tabular-nums}.mk .up,.mk .dn{grid-column:1/3;font:13px var(--mono);text-align:right}.mk .dn{color:var(--hot)}
+.bar2{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 18px;padding-block:9px;border-bottom:1px solid var(--line)}.bar2 b{font-weight:600;color:var(--ink)}
+#up{display:flex;gap:4px 12px;padding-block:10px;border-bottom:1px solid var(--line);font-size:15px}#up b{flex:none;color:var(--hot)}
+.tools{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding-block:12px}.seg{display:flex;flex-wrap:wrap}
+.seg button{font:13px var(--mono);border:1px solid var(--line);margin-right:-1px;padding:0 12px;min-height:44px}
+.seg [aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.ed{background:var(--box);border:1px solid var(--line);padding:18px 20px 20px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 24px;align-items:end}
+.ed h2{font-size:clamp(25px,4.8vw,36px);line-height:1.08;font-weight:700;letter-spacing:-.02em;margin-top:6px;text-wrap:balance}
+#go{background:#ff3d14;color:#12110d;font-weight:700;font-stretch:110%;padding:0 20px;min-height:52px}
+#back{grid-column:1/3;justify-self:start;font:13px var(--mono);text-decoration:underline;text-underline-offset:4px}
+.tag{display:inline-block;border:1px solid var(--line);padding:1px 7px;color:var(--ink);font-weight:600}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;color:var(--soft);min-height:30px}
+#feed>li{border-bottom:1px solid var(--line);padding:12px 0 16px 17px;border-left:3px solid #0000}
+#feed>.cur{border-left-color:#ff3d14;background:var(--box)}
+#feed h3 button{display:block;width:100%;text-align:start;min-height:36px;font-size:20px;line-height:1.25;font-weight:650}#feed .cur h3 button{color:var(--hot)}
+.dek{max-width:66ch;color:var(--soft)}.full{max-width:66ch;display:grid;gap:9px;margin-top:4px}.full b{font-weight:650}
+.src{margin-left:auto;display:flex;align-items:center;margin-right:8px}.src a{display:grid;place-items:center;min-width:32px;min-height:44px}
+.past{border-top:1px solid var(--ink);margin-top:36px;padding-top:16px}.past h2,#cal h2{font-size:21px;font-weight:700;line-height:1.2}
+#past li{border-bottom:1px solid var(--line)}#past button{display:block;width:100%;text-align:start;padding-block:12px 14px}
+#past strong{display:block;font-size:18px;line-height:1.3;font-weight:650}#past .more{display:block;color:var(--soft);font-size:15px;margin-top:3px}
+@media(hover:hover){#feed h3 button:hover,#past button:hover strong{color:var(--hot)}.seg button:hover{border-color:var(--ink);position:relative}}
+#cal{margin-top:36px;border-top:1px solid var(--ink);padding-top:16px}#ag li{display:grid;grid-template-columns:7em minmax(0,1fr);gap:12px;padding-block:9px;border-bottom:1px solid var(--line)}#ag time{line-height:24px;color:var(--hot)}
+footer{margin-top:36px;color:var(--soft);font-size:14px;max-width:74ch}
+.dock{position:fixed;inset:auto 0 0;background:#12110d;color:#f3f1ec;border-top:1px solid #3a382f;color-scheme:dark;z-index:2}
+.dock>div{max-width:800px;margin:auto;padding:4px 20px 12px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:0 14px;align-items:center}
+#pos{grid-column:1/4;width:100%;height:30px;margin:0;accent-color:#ff3d14}
+#play{width:54px;height:54px;background:#ff3d14;color:#12110d;display:grid;place-items:center}#play svg{width:26px;fill:currentColor}#play:disabled,#go:disabled{opacity:.5;cursor:default}
+.dock :focus-visible{outline-color:#fff}
+#head{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cap{font-size:14px;line-height:1.35;height:2.7em;overflow:hidden;color:#c9c6bb;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.k{display:flex;align-items:center;gap:6px}.k button{font:13px var(--mono);border:1px solid #56534a;padding:0 10px}#time{color:#c9c6bb;white-space:nowrap}
+@media(max-width:640px){.page{padding-inline:16px}.dock>div{padding-inline:16px}.mk{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.mk div{grid-template-columns:minmax(0,1fr)}.mk .up,.mk .dn{grid-column:1;text-align:left}.ed{grid-template-columns:minmax(0,1fr)}#back{grid-column:1}.k{grid-column:1/4;margin-top:6px}#time{margin-left:auto}body{padding-bottom:200px}.seg button{padding:0 9px}}
+</style></head><body><div class="page" id="set">
+<header><a class="b" href="/" aria-label="BWATCH home">B</a><div class="nm"><h1>BWATCH News</h1><p>Reported by <a href="https://citadelwire.com">Citadel Wire</a></p></div><span class="mono" id="lamp">Off air</span></header>
+<dl class="mk" id="mk" aria-label="Market tape"></dl>
+<div class="bar2 mono soft"><span id="mkt">Loading prices…</span><span>Next show <b id="nx"></b> in <b id="in"></b></span></div>
+<p id="up" hidden><b>Up next, <span id="upt"></span></b><span id="upx"></span></p>
+<div class="tools"><div class="seg" id="st" role="group" aria-label="Desk"></div><div class="seg" id="md" role="group" aria-label="Detail"><button data-k="tape">Headlines</button><button data-k="full">Full text</button></div></div>
+<main><section class="ed"><div><p class="meta" id="em">Loading the programme…</p><h2 id="lead"></h2></div><button id="go" disabled>Loading…</button><button id="back" hidden>Back to the latest edition</button></section>
+<ul id="feed"></ul>
+<section class="past"><h2>Past editions</h2><p class="soft" id="none">Earlier shows will collect here after each new edition.</p><ul id="past"></ul></section>
+<section id="cal"><h2>On the calendar</h2><ul id="ag"></ul></section></main>
+<footer>BWATCH News is built from the public feed of <a href="https://citadelwire.com">Citadel Wire</a>, which does not run or edit it. Scripts are written by AI, and all the anchors and desk voices are synthetic, so check the linked post before relying on a story.</footer>
+</div>
+<div class="dock" role="region" aria-label="Player"><div><input type="range" id="pos" min="0" max="100" step="0.1" value="0" aria-label="Position in the programme">
+<button id="play" disabled aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="ico" d="M6 3l15 9-15 9z"/></svg></button><div><p id="head">BWATCH News</p><p id="cap" role="status">Loading the recording</p></div>
+<div class="k"><button id="rew" aria-label="Back 15 seconds">−15s</button><button id="skip">Next</button><button id="pace" aria-label="Speed">1×</button><span class="mono" id="time">0:00</span></div></div></div>
+<script>
+{
+// Shows live in their own repository, lebanesehodl/bwatch-news-shows, served by GitHub Pages:
+// editions.json lists them, newest first, and editions/<id>.json and .mp3 hold each one.
+const FROM='https://lebanesehodl.github.io/bwatch-news-shows/',file=(e,x)=>`${FROM}editions/${e.id}.${x}`;
+const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const ST=[['all','All'],['bitcoin','Bitcoin'],['world','World'],['markets','Markets'],['tech','Tech'],['code','Code']];
+const WHO={C:'Anchor',M:'Anchor',P:'Markets desk',T:'Tech desk'},SPEED=[1,1.25,1.5,.85];
+const SHOWS=[[7,'7 AM'],[10,'10 AM'],[12,'Noon'],[14,'2 PM'],[17,'5 PM'],[20,'8 PM'],[23,'11 PM']];
+const TO=new Intl.DateTimeFormat('en-US',{timeZone:'America/Toronto',hour:'numeric',minute:'numeric',hourCycle:'h23'});
+const au=new Audio();au.preload='metadata';au.preservesPitch=true;
+let latest=null,show=null,eds=[],station='all',mode='tape',sp=0,cur=null,line=null,want=null,drag=false,ready=false;
+const keep=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch{}};
+{const s=keep('wr-station');if(ST.some(x=>x[0]===s))station=s;if(keep('wr-mode')==='full')mode='full'}
+const clock=t=>new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}),day=t=>new Date(t).toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'});
+const mmss=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0'),num=(n,d=0)=>Number(n).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const who=l=>({C:show.hosts?.[0],M:show.hosts?.[1]})[l.w]||WHO[l.w];
+const mine=()=>{const a=show?show.chapters.filter(c=>station==='all'||c.desk===station):[];return a.length?a:show?.chapters||[]};
+const at=t=>show?.chapters.find(c=>t>=c.start&&t<c.end);
+const say=t=>{$('cap').textContent=t};
+function seek(t){want=t;if(ready&&au.readyState>0){au.currentTime=t;want=null}tick(true)}
+au.onloadedmetadata=()=>{au.playbackRate=SPEED[sp];if(want!=null){au.currentTime=want;want=null}};
+async function play(){
+  if(!ready)return;const c=at(want??au.currentTime);if(au.ended||(c&&!mine().includes(c)))seek(mine()[0].start);
+  try{await au.play();au.playbackRate=SPEED[sp]}catch(e){if(e.name!=='AbortError')say('The recording could not start. Try pressing play again.')}
+}
+function mark(){for(const li of $('feed').children)li.className=li.dataset.id===cur?.id?'cur':''}
+function tick(still){
+  if(!show)return;const t=want??au.currentTime,L=mine();let c=at(t);
+  if(!still&&c&&!L.includes(c)&&!au.paused){const n=L.find(x=>x.start>=t);if(n){seek(n.start);return}au.pause();seek(L[0].start);return}
+  c=c||L[0];
+  if(c!==cur){cur=c;line=null;$('head').textContent=c.title;mark();try{navigator.mediaSession.metadata=new MediaMetadata({title:c.title,artist:'BWATCH News',album:(show.edition||'')+' edition'})}catch{}}
+  const l=c.lines.findLast(x=>x.t<=t+.1)||c.lines[0];
+  if(ready&&l!==line){line=l;say(who(l)+': '+l.x)}
+  if(!drag)$('pos').value=t;$('time').textContent=mmss(t)+' / '+mmss(show.dur);
+}
+setInterval(()=>{if(!au.paused&&!au.seeking)tick()},200);
+function paint(){const on=!au.paused&&!au.ended;$('set').classList.toggle('on',on);$('lamp').textContent=on?'On air':'Off air';
+  $('ico').setAttribute('d',on?'M5 4h5v16H5zM14 4h5v16h-5z':'M6 3l15 9-15 9z');$('play').setAttribute('aria-label',on?'Pause':'Play');$('play').disabled=$('go').disabled=!ready;
+  $('go').textContent=!ready?'Loading…':on?'Pause':`Play, ${Math.round(show.dur/60)} min`}
+au.onplay=au.onpause=au.onended=paint;
+const toggle=()=>au.paused?play():au.pause(),step=d=>{const L=mine(),t=au.currentTime,n=d>0?L.find(c=>c.start>t+.2):L.findLast(c=>c.start<t-3);seek((n||L[0]).start)};
+$('play').onclick=$('go').onclick=toggle;$('rew').onclick=()=>seek(Math.max(0,au.currentTime-15));$('skip').onclick=()=>step(1);
+$('pace').onclick=()=>{sp=(sp+1)%4;au.playbackRate=SPEED[sp];$('pace').textContent=SPEED[sp]+'×'};
+$('pos').oninput=()=>{drag=true;$('time').textContent=mmss(+$('pos').value)+' / '+mmss(show?.dur||0)};
+$('pos').onchange=()=>{drag=false;const t=+$('pos').value;if(!mine().includes(at(t)))tune('all');seek(t)};
+try{const M=navigator.mediaSession;for(const[k,f]of[['play',play],['pause',()=>au.pause()],['nexttrack',()=>step(1)],['previoustrack',()=>step(-1)],['seekbackward',()=>seek(Math.max(0,au.currentTime-15))]])M.setActionHandler(k,f)}catch{}
+for(const[k,n]of ST){const b=el('button','',n);b.dataset.k=k;$('st').append(b)}
+const press=(p,k)=>{for(const b of $(p).children)b.setAttribute('aria-pressed',b.dataset.k===k)};
+function tune(k){station=k;keep('wr-station',k);press('st',k);if(show){feed();const c=at(want??au.currentTime);if(!mine().includes(c))seek(mine()[0].start)}}
+$('st').onclick=e=>{const b=e.target.closest('button');if(b)tune(b.dataset.k)};
+$('md').onclick=e=>{const b=e.target.closest('button');if(!b)return;mode=b.dataset.k;keep('wr-mode',mode);press('md',mode);feed()};
+function feed(){
+  if(!show)return;const L=mine().filter(c=>mode==='full'||c.id!=='open'&&c.id!=='ahead');
+  $('feed').replaceChildren(...(L.length?L:mine()).map(c=>{
+    const li=el('li'),m=el('p','meta'),h=el('h3'),b=el('button','',c.title);li.dataset.id=c.id;
+    m.append(el('time','',mmss(c.start)),el('span','tag',(ST.find(x=>x[0]===c.desk&&x[0]!=='all')||[,'Main'])[1]),el('span','',mmss(c.end-c.start)+' long'));
+    if(c.posts.length){const s=el('span','src','Sources');c.posts.forEach((u,i)=>{if(!u.startsWith('https://citadelwire.com/'))return;const a=el('a','',i+1);a.href=u;a.setAttribute('aria-label',`Source post ${i+1}`);s.append(a)});m.append(s)}
+    b.onclick=()=>{if(ready){seek(c.start);play()}};h.append(b);li.append(m,h);
+    if(mode==='full'){const d=el('div','full');for(const l of c.lines){const p=el('p');p.append(el('b','',who(l)+' '),l.x);d.append(p)}li.append(d)}
+    else{const l=c.lines.find(x=>x.x.length>90)||c.lines[0];li.append(el('p','dek',l.x))}
+    return li}));mark();
+}
+function head(){
+  const lead=show.chapters.find(c=>c.id!=='open')||show.chapters[0];
+  $('em').replaceChildren(el('span','tag',(show.edition||'Latest')+' edition'),el('span','',day(show.made)),el('span','',show.hosts?.join(' and ')||''),el('span','',mmss(show.dur)));
+  const has=k=>k==='all'||show.chapters.some(c=>c.desk===k);for(const b of $('st').children)b.hidden=!has(b.dataset.k);press('st',has(station)?station:'all');
+  $('lead').textContent=lead.title;$('back').hidden=show===latest;$('pos').max=show.dur;
+}
+function past(){
+  const L=eds.filter(e=>e.made!==show.made&&e.made!==latest.made);
+  $('none').hidden=L.length>0;
+  $('past').replaceChildren(...L.map(e=>{const li=el('li'),b=el('button'),m=el('span','meta');m.append(el('span','tag',e.edition),el('span','',day(e.made)),el('span','',(e.hosts||[]).join(' and ')),el('span','',mmss(e.dur)));
+    b.append(m,el('strong','',e.titles[0]),el('span','more',e.titles.slice(1).join(' · ')));b.onclick=()=>open(e);li.append(b);return li}));
+}
+async function open(e){
+  try{const s=await get(file(e,'json'));use(s,file(e,'mp3'));scrollTo({top:0})}
+  catch{say('That edition did not load. Try it again.')}
+}
+$('back').onclick=()=>use(latest,file(eds[0],'mp3'));
+// The browser streams the recording, so a visitor who only reads doesn't download it.
+function use(s,src){
+  au.pause();ready=false;show=s;cur=line=null;head();feed();past();seek(mine()[0].start);
+  au.src=src;ready=true;paint();tick(true);
+}
+au.onerror=()=>{ready=false;paint();say('The recording did not load. Reload the page to try again.')};
+function clockTick(){
+  const d=new Date(),p=Object.fromEntries(TO.formatToParts(d).map(x=>[x.type,+x.value])),n=p.hour*60+p.minute,s=SHOWS.find(x=>x[0]*60>n)||[31,'7 AM'],w=s[0]*60-n;
+  $('nx').textContent=s[1];$('in').textContent=(w>59?Math.floor(w/60)+'h ':'')+w%60+'m';
+  const a=latest?.agenda.filter(x=>x.ts>d).sort((x,y)=>x.ts-y.ts)[0];$('up').hidden=!a;if(a){$('upt').textContent=clock(a.ts);$('upx').textContent=a.text}
+}
+function prices(){
+  const m=latest.markets,T=[['BTC','$'+num(m.btc),m.btcChg],['Gold','$'+num(m.gold),m.goldChg],['Oil','$'+num(m.brent,2),m.brentChg],['SPX',num(m.spx),m.spxChg],['10Y',num(m.us10y,2)+'%',m.us10yChg]];
+  if(m.block)T.unshift(['Block',num(m.block)]);
+  $('mk').replaceChildren(...T.map(([a,b,c])=>{const d=el('div');d.append(el('dt','',a),el('dd','',b));if(c!=null)d.append(el('dd',c<0?'dn':'up',(c>0?'+':'')+Number(c).toFixed(2)+'%'));return d}));
+  const on=LIVE?Object.values(COIN).filter(fresh).length:0;
+  $('mkt').textContent=on===4?`Live, 24-hour change. 10Y at ${clock(m.ts)}`:`${on?'Partly live, rest as':'As'} of ${clock(m.ts)}, 24-hour change`;
+}
+function tape(){
+  prices();
+  $('cal').hidden=!latest.agenda.length;$('ag').replaceChildren(...latest.agenda.map(a=>{const li=el('li');li.append(el('time','',clock(a.ts)),el('span','',a.text));return li}));
+}
+// Live tape, on bwatch.xyz only: anywhere else (a local preview) the tape keeps the show's prices.
+// Blocks stream from mempool.space; Bitcoin, gold, Brent and S&P 500 from Hyperliquid's perpetual markets; the 10-year, and anything not streaming, from Citadel Wire each minute.
+const LIVE=/(^|\.)bwatch\.xyz$/.test(location.hostname),COIN={BTC:'btc','xyz:GOLD':'gold','xyz:BRENTOIL':'brent','xyz:SP500':'spx'},seen={};
+let asked=0,dirty=false,socks=[];
+const fresh=k=>Date.now()-(seen[k]||0)<3e4,put=o=>{latest.markets={...latest.markets,...o};dirty=true};
+const block=h=>{if(Number.isInteger(h)&&h>=(latest.markets.block||0)){seen.block=Date.now();put({block:h})}};
+function stream(url,hello,on,ping){
+  const c={n:0};let ws,tm,pg;socks.push(c);
+  c.open=()=>{if(ws||document.hidden)return;clearTimeout(tm);const w=ws=new WebSocket(url);
+    w.onopen=()=>{for(const h of hello)w.send(JSON.stringify(h));if(ping)pg=setInterval(()=>w.readyState===1&&w.send(JSON.stringify(ping)),3e4)};
+    w.onmessage=e=>{let d;try{d=JSON.parse(e.data)}catch{return}c.n=0;on(d)};
+    w.onclose=()=>{if(ws!==w)return;clearInterval(pg);ws=null;if(!document.hidden)tm=setTimeout(c.open,Math.min(6e4,2e3*2**c.n++))}};
+  c.close=()=>{clearTimeout(tm);clearInterval(pg);const w=ws;ws=null;w?.close()};
+  c.open();
+}
+async function poll(){
+  if(document.hidden||Date.now()-asked<55e3)return;asked=Date.now();
+  try{
+    const r=await fetch('https://citadelwire.com/markets.json',{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json(),t=d.ticker,o={};
+    if(!(+d.updatedAt>=latest.markets.ts))return;
+    for(const[k,f]of[['btc','btc'],['gold','gold'],['brent','brentOil'],['spx','sp500'],['us10y','us10y']]){const p=t[f+'Price'],c=t[f+'Change24hPct'];if(!Number.isFinite(p)||!Number.isFinite(c))throw 0;if(!fresh(k)){o[k]=p;o[k+'Chg']=c}}
+    o.ts=+d.updatedAt;put(o);block(t.blockHeight);
+  }catch{}
+}
+function live(){
+  if(!LIVE||socks.length)return;
+  stream('wss://mempool.space/api/v1/ws',[{action:'want',data:['blocks']}],d=>{block(d.block?.height);if(Array.isArray(d.blocks))block(Math.max(...d.blocks.map(b=>b.height)))},{action:'ping'});
+  stream('wss://api.hyperliquid.xyz/ws',Object.keys(COIN).map(coin=>({method:'subscribe',subscription:{type:'activeAssetCtx',coin}})),d=>{
+    const k=d.channel==='activeAssetCtx'&&COIN[d.data?.coin],p=+d.data?.ctx?.markPx,q=+d.data?.ctx?.prevDayPx;if(!k||!(p>0&&q>0))return;
+    if(Math.abs(p/latest.markets[k]-1)>.15)return; // a wildly different number means the wrong market
+    seen[k]=Date.now();put({[k]:p,[k+'Chg']:(p/q-1)*100})},{method:'ping'});
+  poll();setInterval(poll,6e4);let was=false;
+  setInterval(()=>{const now=Object.values(COIN).every(fresh);if((dirty||now!==was)&&!document.hidden){dirty=false;was=now;prices()}},1000);
+  document.addEventListener('visibilitychange',()=>{for(const c of socks)document.hidden?c.close():c.open();poll()});
+}
+press('st',station);press('md',mode);clockTick();setInterval(clockTick,5000);
+const get=u=>fetch(u,{cache:'no-cache'}).then(r=>{if(!r.ok)throw 0;return r.json()});
+get(FROM+'editions.json').then(async e=>{
+  eds=e;latest=await get(file(e[0],'json'));tape();live();clockTick();use(latest,file(e[0],'mp3'));
+}).catch(()=>{$('em').textContent='The programme did not load. Reload the page to try again.';$('go').hidden=true;say('No recording to play')});
+}
+</script></body></html>
