@@ -33,7 +33,7 @@ h1{font-size:clamp(22px,4.4vw,31px);line-height:1;font-stretch:112%;font-weight:
 .seg button{font:13px var(--mono);border:1px solid var(--line);margin-right:-1px;padding:0 12px;min-height:44px}
 .seg [aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .ed{background:var(--box);border:1px solid var(--line);padding:18px 20px 20px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 24px;align-items:end}
-.ed h2{font-size:clamp(25px,4.8vw,36px);line-height:1.08;font-weight:700;letter-spacing:-.02em;margin-top:6px;text-wrap:balance}
+.ed h2{font-size:clamp(25px,4.8vw,36px);line-height:1.08;font-weight:700;letter-spacing:-.02em;margin-top:6px;min-height:2.16em;text-wrap:balance}
 #go{background:#ff3d14;color:#12110d;font-weight:700;font-stretch:110%;padding:0 20px;min-height:52px;display:flex;align-items:center;justify-content:center;gap:12px}
 #go:enabled::before{content:"";border:solid #0000;border-width:8px 0 8px 12px;border-left-color:currentColor}.on #go:enabled::before{box-sizing:border-box;width:12px;height:14px;border:solid;border-width:0 4px}
 .tl{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:16px;align-items:center;margin-top:4px;font-variant-numeric:tabular-nums}
@@ -112,6 +112,8 @@ function tick(still){
   if(!still&&c&&!L.includes(c)&&!au.paused){const n=L.find(x=>x.start>=t);if(n){seek(n.start);return}au.pause();seek(L[0].start);return}
   c=c||L[0];
   if(c!==cur){cur=c;line=null;$('head').textContent=c.title;mark();try{navigator.mediaSession.metadata=new MediaMetadata({title:c.title,artist:'BW1 News',album:(show.edition||'')+' edition'})}catch{}}
+  // The big title follows the section on air; before the show starts, it is the lead story.
+  const h=c.id==='open'&&!(t>.1&&t<c.end)?leadTitle():c.title;if($('lead').textContent!==h)$('lead').textContent=h;
   const l=c.lines.findLast(x=>x.t<=t+.1)||c.lines[0];
   if(ready&&l!==line){line=l;say(who(l)+': '+l.x)}
   if(!drag)place(t);
@@ -148,11 +150,11 @@ function feed(){
     else{const l=c.lines.find(x=>x.x.length>90)||c.lines[0];li.append(el('p','dek',l.x))}
     return li}));mark();
 }
+const leadTitle=()=>(show.chapters.find(c=>c.id!=='open')||show.chapters[0]).title;
 function head(){
-  const lead=show.chapters.find(c=>c.id!=='open')||show.chapters[0];
   $('em').replaceChildren(el('span','tag',(show.edition||'Latest')+' edition'),el('span','',day(show.made)),el('span','',show.hosts?.join(' and ')||''),el('span','',mmss(show.dur)));
   const has=k=>k==='all'||show.chapters.some(c=>c.desk===k);for(const b of $('st').children)b.hidden=!has(b.dataset.k);press('st',has(station)?station:'all');
-  $('lead').textContent=lead.title;$('back').hidden=show===latest;$('pos').max=$('scrub').max=show.dur;$('tl').hidden=false;$('t1').textContent=mmss(show.dur);
+  $('lead').textContent=leadTitle();$('back').hidden=show===latest;$('pos').max=$('scrub').max=show.dur;$('tl').hidden=false;$('t1').textContent=mmss(show.dur);
   $('segs').replaceChildren(...show.chapters.map(c=>{const i=el('i');i.style.left=c.start/show.dur*100+'%';i.style.width=`calc(${(c.end-c.start)/show.dur*100}% - 3px)`;return i}));
 }
 function past(){
