@@ -34,7 +34,13 @@ h1{font-size:clamp(22px,4.4vw,31px);line-height:1;font-stretch:112%;font-weight:
 .seg [aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .ed{background:var(--box);border:1px solid var(--line);padding:18px 20px 20px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 24px;align-items:end}
 .ed h2{font-size:clamp(25px,4.8vw,36px);line-height:1.08;font-weight:700;letter-spacing:-.02em;margin-top:6px;text-wrap:balance}
-#go{background:#ff3d14;color:#12110d;font-weight:700;font-stretch:110%;padding:0 20px;min-height:52px}
+#go{background:#ff3d14;color:#12110d;font-weight:700;font-stretch:110%;padding:0 20px;min-height:52px;display:flex;align-items:center;justify-content:center;gap:12px}
+#go:enabled::before{content:"";border:solid #0000;border-width:8px 0 8px 12px;border-left-color:currentColor}.on #go:enabled::before{box-sizing:border-box;width:12px;height:14px;border:solid;border-width:0 4px}
+.tl{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:16px;align-items:center;margin-top:4px;font-variant-numeric:tabular-nums}
+.trk{position:relative;height:44px}#segs i{position:absolute;top:18px;height:8px;background:linear-gradient(90deg,#ff3d14 var(--p,0%),var(--line) 0)}
+#scrub{position:absolute;inset:0 -9px;width:calc(100% + 18px);height:44px;margin:0;appearance:none;-webkit-appearance:none;background:none;cursor:pointer}
+#scrub::-webkit-slider-runnable-track{height:44px;background:none}#scrub::-moz-range-track{background:none}
+#scrub::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:13px;border:0;border-radius:50%;background:var(--ink)}#scrub::-moz-range-thumb{width:18px;height:18px;border:0;border-radius:50%;background:var(--ink)}
 #back{grid-column:1/3;justify-self:start;font:13px var(--mono);text-decoration:underline;text-underline-offset:4px}
 .tag{display:inline-block;border:1px solid var(--line);padding:1px 7px;color:var(--ink);font-weight:600}
 .meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;color:var(--soft);min-height:30px}
@@ -64,7 +70,7 @@ footer{margin-top:36px;color:var(--soft);font-size:14px;max-width:74ch}
 <div class="bar2 mono soft"><span id="mkt">Loading prices…</span><span>Next show <b id="nx"></b> in <b id="in"></b></span></div>
 <p id="up" hidden><b>Up next, <span id="upt"></span></b><span id="upx"></span></p>
 <div class="tools"><div class="seg" id="st" role="group" aria-label="Desk"></div><div class="seg" id="md" role="group" aria-label="Detail"><button data-k="tape">Headlines</button><button data-k="full">Full text</button></div></div>
-<main><section class="ed"><div><p class="meta" id="em">Loading the programme…</p><h2 id="lead"></h2></div><button id="go" disabled>Loading…</button><button id="back" hidden>Back to the latest edition</button></section>
+<main><section class="ed"><div><p class="meta" id="em">Loading the programme…</p><h2 id="lead"></h2></div><button id="go" disabled>Loading…</button><div class="tl" id="tl" hidden><span class="mono" id="t0">0:00</span><div class="trk"><div id="segs" aria-hidden="true"></div><input type="range" id="scrub" min="0" max="100" step="1" value="0" aria-label="Timeline of the show"></div><span class="mono soft" id="t1"></span></div><button id="back" hidden>Back to the latest edition</button></section>
 <ul id="feed"></ul>
 <section class="past"><h2>Past editions</h2><p class="soft" id="none">Earlier shows will collect here after each new edition.</p><ul id="past"></ul></section>
 <section id="cal"><h2>On the calendar</h2><ul id="ag"></ul></section></main>
@@ -108,7 +114,12 @@ function tick(still){
   if(c!==cur){cur=c;line=null;$('head').textContent=c.title;mark();try{navigator.mediaSession.metadata=new MediaMetadata({title:c.title,artist:'BWATCH News',album:(show.edition||'')+' edition'})}catch{}}
   const l=c.lines.findLast(x=>x.t<=t+.1)||c.lines[0];
   if(ready&&l!==line){line=l;say(who(l)+': '+l.x)}
-  if(!drag)$('pos').value=t;$('time').textContent=mmss(t)+' / '+mmss(show.dur);
+  if(!drag)place(t);
+}
+// Both timelines, the one on the page and the one in the player bar, show the same position.
+function place(t){
+  $('pos').value=$('scrub').value=t;$('time').textContent=mmss(t)+' / '+mmss(show.dur);$('t0').textContent=mmss(t);$('scrub').setAttribute('aria-valuetext',mmss(t)+' of '+mmss(show.dur));
+  show.chapters.forEach((c,i)=>$('segs').children[i]?.style.setProperty('--p',Math.max(0,Math.min(1,(t-c.start)/(c.end-c.start)))*100+'%'));
 }
 setInterval(()=>{if(!au.paused&&!au.seeking)tick()},200);
 function paint(){const on=!au.paused&&!au.ended;$('set').classList.toggle('on',on);$('lamp').textContent=on?'On air':'Off air';
@@ -118,8 +129,8 @@ au.onplay=au.onpause=au.onended=paint;
 const toggle=()=>au.paused?play():au.pause(),step=d=>{const L=mine(),t=au.currentTime,n=d>0?L.find(c=>c.start>t+.2):L.findLast(c=>c.start<t-3);seek((n||L[0]).start)};
 $('play').onclick=$('go').onclick=toggle;$('rew').onclick=()=>seek(Math.max(0,au.currentTime-15));$('skip').onclick=()=>step(1);
 $('pace').onclick=()=>{sp=(sp+1)%4;au.playbackRate=SPEED[sp];$('pace').textContent=SPEED[sp]+'×'};
-$('pos').oninput=()=>{drag=true;$('time').textContent=mmss(+$('pos').value)+' / '+mmss(show?.dur||0)};
-$('pos').onchange=()=>{drag=false;const t=+$('pos').value;if(!mine().includes(at(t)))tune('all');seek(t)};
+for(const p of[$('pos'),$('scrub')]){p.oninput=()=>{drag=true;if(show)place(+p.value)};
+p.onchange=()=>{drag=false;if(!show)return;const t=+p.value;if(!mine().includes(at(t)))tune('all');seek(t)}}
 try{const M=navigator.mediaSession;for(const[k,f]of[['play',play],['pause',()=>au.pause()],['nexttrack',()=>step(1)],['previoustrack',()=>step(-1)],['seekbackward',()=>seek(Math.max(0,au.currentTime-15))]])M.setActionHandler(k,f)}catch{}
 for(const[k,n]of ST){const b=el('button','',n);b.dataset.k=k;$('st').append(b)}
 const press=(p,k)=>{for(const b of $(p).children)b.setAttribute('aria-pressed',b.dataset.k===k)};
@@ -141,7 +152,8 @@ function head(){
   const lead=show.chapters.find(c=>c.id!=='open')||show.chapters[0];
   $('em').replaceChildren(el('span','tag',(show.edition||'Latest')+' edition'),el('span','',day(show.made)),el('span','',show.hosts?.join(' and ')||''),el('span','',mmss(show.dur)));
   const has=k=>k==='all'||show.chapters.some(c=>c.desk===k);for(const b of $('st').children)b.hidden=!has(b.dataset.k);press('st',has(station)?station:'all');
-  $('lead').textContent=lead.title;$('back').hidden=show===latest;$('pos').max=show.dur;
+  $('lead').textContent=lead.title;$('back').hidden=show===latest;$('pos').max=$('scrub').max=show.dur;$('tl').hidden=false;$('t1').textContent=mmss(show.dur);
+  $('segs').replaceChildren(...show.chapters.map(c=>{const i=el('i');i.style.left=c.start/show.dur*100+'%';i.style.width=`calc(${(c.end-c.start)/show.dur*100}% - 3px)`;return i}));
 }
 function past(){
   const L=eds.filter(e=>e.made!==show.made&&e.made!==latest.made);
