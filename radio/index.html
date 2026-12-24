@@ -48,6 +48,8 @@ a{color:inherit}
 header{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
 h1{font-weight:600;font-size:clamp(30px,5.4vw,48px);letter-spacing:-.01em;text-transform:uppercase;margin:0;line-height:1;text-wrap:balance}
 .sub{font-family:var(--mono);font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin-top:10px}
+.links{display:flex;align-items:center;gap:22px}
+.news{font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase;text-underline-offset:4px;padding:8px 0}
 .mark{display:flex;align-items:center;gap:8px;font-weight:600;font-size:12px;letter-spacing:.1em;text-decoration:none}
 .mark i{display:inline-grid;place-items:center;width:22px;height:22px;background:var(--accent);color:var(--on-accent);font-style:normal;font-weight:600;font-size:14px}
 .label{font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
@@ -168,7 +170,7 @@ footer a:hover{color:var(--ink)}
       <h1>BWATCH Radio</h1>
       <div class="sub">Listen to Bitcoin.</div>
     </div>
-    <a class="mark" href="https://bwatch.xyz/"><i>B</i>BWATCH</a>
+    <div class="links"><a class="news" href="/news/">News</a><a class="mark" href="https://bwatch.xyz/"><i>B</i>BWATCH</a></div>
   </header>
 
   <section class="panel" aria-live="polite">
