@@ -68,7 +68,7 @@ footer{margin-top:36px;color:var(--soft);font-size:14px;max-width:74ch}
 <header><a class="b" href="/" aria-label="BWATCH home">B</a><div class="nm"><h1>BW1 News</h1><p>Reported by <a href="https://citadelwire.com">Citadel Wire</a></p></div><span class="mono" id="lamp">Off air</span></header>
 <dl class="mk" id="mk" aria-label="Market tape"></dl>
 <div class="bar2 mono soft"><span id="mkt">Loading prices…</span><span>Next show <b id="nx"></b> in <b id="in"></b></span></div>
-<p id="up" hidden><b>Up next, <span id="upt"></span></b><span id="upx"></span></p>
+<p id="up" hidden><b>News to watch</b><span id="upx"></span></p>
 <div class="tools"><div class="seg" id="st" role="group" aria-label="Desk"></div><div class="seg" id="md" role="group" aria-label="Detail"><button data-k="tape">Headlines</button><button data-k="full">Full text</button></div></div>
 <main><section class="ed"><div><p class="meta" id="em">Loading the programme…</p><h2 id="lead"></h2></div><button id="go" disabled>Loading…</button><div class="tl" id="tl" hidden><span class="mono" id="t0">0:00</span><div class="trk"><div id="segs" aria-hidden="true"></div><input type="range" id="scrub" min="0" max="100" step="1" value="0" aria-label="Timeline of the show"></div><span class="mono soft" id="t1"></span></div><button id="back" hidden>Back to the latest edition</button></section>
 <ul id="feed"></ul>
@@ -175,7 +175,7 @@ au.onerror=()=>{ready=false;paint();say('The recording did not load. Reload the 
 function clockTick(){
   const d=new Date(),p=Object.fromEntries(TO.formatToParts(d).map(x=>[x.type,+x.value])),n=p.hour*60+p.minute,s=SHOWS.find(x=>x[0]*60>n)||[31,'7 AM'],w=s[0]*60-n;
   $('nx').textContent=s[1];$('in').textContent=(w>59?Math.floor(w/60)+'h ':'')+w%60+'m';
-  const a=latest?.agenda.filter(x=>x.ts>d).sort((x,y)=>x.ts-y.ts)[0];$('up').hidden=!a;if(a){$('upt').textContent=when(a.ts)+', '+clock(a.ts);$('upx').textContent=a.text}
+  const a=latest?.agenda.filter(x=>x.ts>d).sort((x,y)=>x.ts-y.ts)[0];$('up').hidden=!a;if(a){$('upx').textContent=when(a.ts)+' at '+clock(a.ts)+': '+a.text}
 }
 function prices(){
   const m=latest.markets,T=[['BTC','$'+num(m.btc),m.btcChg],['Gold','$'+num(m.gold),m.goldChg],['Oil','$'+num(m.brent,2),m.brentChg],['SPX',num(m.spx),m.spxChg],['10Y',num(m.us10y,2)+'%',m.us10yChg]];
