@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BWATCH News</title>
+<title>BW1 News</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="canonical" href="https://bwatch.xyz/news/">
-<meta name="description" content="BWATCH News. A short radio news show, seven times a day, with a Bitcoin segment. Read by AI anchors.">
-<meta property="og:title" content="BWATCH News">
+<meta name="description" content="BW1 News. A short radio news show, seven times a day, with a Bitcoin segment. Read by AI anchors.">
+<meta property="og:title" content="BW1 News">
 <meta property="og:description" content="A short radio news show, seven times a day.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://bwatch.xyz/news/">
@@ -65,7 +65,7 @@ footer{margin-top:36px;color:var(--soft);font-size:14px;max-width:74ch}
 .k{display:flex;align-items:center;gap:6px}.k button{font:13px var(--mono);border:1px solid #56534a;padding:0 10px}#time{color:#c9c6bb;white-space:nowrap}
 @media(max-width:640px){#up{flex-wrap:wrap}.page{padding-inline:16px}.dock>div{padding-inline:16px}.mk{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.mk div{grid-template-columns:minmax(0,1fr)}.mk .up,.mk .dn{grid-column:1;text-align:left}.ed{grid-template-columns:minmax(0,1fr)}#back{grid-column:1}.k{grid-column:1/4;margin-top:6px}#time{margin-left:auto}body{padding-bottom:200px}.seg button{padding:0 9px}}
 </style></head><body><div class="page" id="set">
-<header><a class="b" href="/" aria-label="BWATCH home">B</a><div class="nm"><h1>BWATCH News</h1><p>Reported by <a href="https://citadelwire.com">Citadel Wire</a></p></div><span class="mono" id="lamp">Off air</span></header>
+<header><a class="b" href="/" aria-label="BWATCH home">B</a><div class="nm"><h1>BW1 News</h1><p>Reported by <a href="https://citadelwire.com">Citadel Wire</a></p></div><span class="mono" id="lamp">Off air</span></header>
 <dl class="mk" id="mk" aria-label="Market tape"></dl>
 <div class="bar2 mono soft"><span id="mkt">Loading prices…</span><span>Next show <b id="nx"></b> in <b id="in"></b></span></div>
 <p id="up" hidden><b>Up next, <span id="upt"></span></b><span id="upx"></span></p>
@@ -74,10 +74,10 @@ footer{margin-top:36px;color:var(--soft);font-size:14px;max-width:74ch}
 <ul id="feed"></ul>
 <section class="past"><h2>Past editions</h2><p class="soft" id="none">Earlier shows will collect here after each new edition.</p><ul id="past"></ul></section>
 <section id="cal"><h2>On the calendar</h2><ul id="ag"></ul></section></main>
-<footer>BWATCH News is built from the public feed of <a href="https://citadelwire.com">Citadel Wire</a>, which does not run or edit it. Scripts are written by AI, and all the anchors and desk voices are synthetic, so check the linked post before relying on a story.</footer>
+<footer>BW1 News is built from the public feed of <a href="https://citadelwire.com">Citadel Wire</a>, which does not run or edit it. Scripts are written by AI, and all the anchors and desk voices are synthetic, so check the linked post before relying on a story.</footer>
 </div>
 <div class="dock" role="region" aria-label="Player"><div><input type="range" id="pos" min="0" max="100" step="0.1" value="0" aria-label="Position in the programme">
-<button id="play" disabled aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="ico" d="M6 3l15 9-15 9z"/></svg></button><div><p id="head">BWATCH News</p><p id="cap" role="status">Loading the recording</p></div>
+<button id="play" disabled aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="ico" d="M6 3l15 9-15 9z"/></svg></button><div><p id="head">BW1 News</p><p id="cap" role="status">Loading the recording</p></div>
 <div class="k"><button id="rew" aria-label="Back 15 seconds">−15s</button><button id="skip">Next</button><button id="pace" aria-label="Speed">1×</button><span class="mono" id="time">0:00</span></div></div></div>
 <script>
 {
@@ -111,7 +111,7 @@ function tick(still){
   if(!show)return;const t=want??au.currentTime,L=mine();let c=at(t);
   if(!still&&c&&!L.includes(c)&&!au.paused){const n=L.find(x=>x.start>=t);if(n){seek(n.start);return}au.pause();seek(L[0].start);return}
   c=c||L[0];
-  if(c!==cur){cur=c;line=null;$('head').textContent=c.title;mark();try{navigator.mediaSession.metadata=new MediaMetadata({title:c.title,artist:'BWATCH News',album:(show.edition||'')+' edition'})}catch{}}
+  if(c!==cur){cur=c;line=null;$('head').textContent=c.title;mark();try{navigator.mediaSession.metadata=new MediaMetadata({title:c.title,artist:'BW1 News',album:(show.edition||'')+' edition'})}catch{}}
   const l=c.lines.findLast(x=>x.t<=t+.1)||c.lines[0];
   if(ready&&l!==line){line=l;say(who(l)+': '+l.x)}
   if(!drag)place(t);
