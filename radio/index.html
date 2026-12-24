@@ -188,7 +188,7 @@ footer a:hover{color:var(--ink)}
       <span>halving in <b id="halvFact">74,880 blocks</b></span>
     </div>
     <div class="wait">
-      <div class="wait-line"><span id="waitText">Press play to listen</span><span class="label" id="tensionPct"></span></div>
+      <div class="wait-line"><span id="waitText">Press play to tune in</span><span class="label" id="tensionPct"></span></div>
       <div class="bar" aria-hidden="true"><i id="tension"></i></div>
     </div>
     <canvas class="tl" id="timeline" aria-label="Timeline of the blocks being played"></canvas>
@@ -1039,7 +1039,7 @@ function stop(){
   playing=false;playbackRun++;clearInterval(timer);clearInterval(poll);
   if(ctx){if(pad){pad.stop(ctx.currentTime);pad=null}stopBed()}try{speechSynthesis.cancel()}catch(e){}
   $("play").classList.remove("on");$("play").setAttribute("aria-pressed","false");$("playLabel").textContent="Play";
-  $("waitText").textContent="Press play to listen";$("tension").style.width="0";$("tensionPct").textContent="";draw()}
+  $("waitText").textContent="Press play to tune in";$("tension").style.width="0";$("tensionPct").textContent="";draw()}
 $("play").addEventListener("click",()=>playing?stop():start());
 $("srcLive").addEventListener("click",()=>{if(mode==="live")return;mode="live";press($("srcSeg"),$("srcLive"));$("speedRow").hidden=true;
   $("srcNote").textContent=LIVE_NOTE;if(playing){stop();start()}});
