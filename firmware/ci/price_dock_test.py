@@ -23,7 +23,12 @@ What it holds (Lead's rulings, Dec 19):
     came, NO PRICE when chain data came but no price; CAP with a price but
     no fetched height says NO DATA, and with both takes the older age;
     SCAN, PRTL, TRVL, FTCH, DOCK, HOT and the charge tags still outrank
-    all of it, on FEE and WAL too.
+    all of it, on FEE and WAL too;
+  - OFFLINE (offline_mode.h): OFF and the age of what the face shows, by
+    the same rules (FEE, WAL, MKT and BSK: OFF alone; OFF alone with
+    nothing seen); HGT, its summary, the older of the height and the price;
+    in days past two; above PRTL, FTCH, DOCK and HOT, below SCAN and TRVL;
+    on the cable the charger's tag (CHG/USB) instead, as it outranks OLD.
 
 usage: price_dock_test.py <sketch.ino> <sketch dir> <work dir>
 """
@@ -103,6 +108,7 @@ cpp = r'''
 #include <cstring>
 #include <vector>
 #include "charge_state.h"
+#include "offline_mode.h"
 #define FETCH_EVERY_MIN 15
 #define NUM_CUR 20
 enum { PXP_NONE = 0, PXP_COINBASE = 1, PXP_BITPAY = 2 };
@@ -120,6 +126,8 @@ long blockHeight = 0;
 long estHeight() { return blockHeight + 42; }
 float fxRate[NUM_CUR] = {};
 int chargeState() { return chargeNow; }
+bool offlineNow = false;
+bool offline() { return offlineNow; }
 #include <cmath>
 using std::isnan;                                  // the sketch's math, as Arduino gives it
 ''' + fi + r'''
@@ -131,6 +139,7 @@ bool fullAnswers = false, lightAnswers = false;
 std::vector<uint32_t> fullAt;
 bool fetchAll() { fullAt.push_back(wakeMin); if (fullAnswers) haveData = true; return fullAnswers; }
 void markMoments() {}
+bool offGapNow = false; void checkAges(bool) {}   // OFFLINE's gap (offline_path_test)
 int fetchPrice(float *u) { *u = lightAnswers ? 100000 : 0; return lightAnswers ? PXP_COINBASE : PXP_NONE; }
 int observed = 0;
 void priceObserved(float, bool) { ++observed; }
@@ -318,6 +327,61 @@ int main() {
     check(!strcmp(tagNow(), ""), l); tempMode = TEMP_OK;
     walletScanArmed = true; snprintf(l, sizeof l, "tag: %s scan armed: SCAN", nm); check(!strcmp(tagNow(), "SCAN"), l);
     walletScanArmed = false;
+  }
+
+  // ---- OFFLINE: OFF and the age, under the same rules ----
+  {
+    inDocked = false; chargeNow = 0; tempMode = TEMP_OK; captivePortal = false;
+    fetchPending = false; travelActive = false; walletScanArmed = false;
+    offlineNow = true; wakeMin = 20000;
+    T off[] = {
+      {"HGT, tip 6 h, price 6 h: OFF 6H", M_HGHT, true, 900000, 20000 - 360, 20000 - 360, "OFF 6H"},
+      {"HGT, tip fresh: OFF 5M, never LIVE", M_HGHT, true, 900000, 19995, 19995, "OFF 5M"},
+      {"HGT (the summary), price older than the tip: the older", M_HGHT, true, 900000, 19995, 19880, "OFF 2H"},
+      {"HGT, tip older than the price: the older", M_HGHT, true, 900000, 19880, 19995, "OFF 2H"},
+      {"HGT, a week: days", M_HGHT, true, 900000, 20000 - 7 * 1440, 20000 - 7 * 1440, "OFF 7D"},
+      {"HGT, 47 h: still hours", M_HGHT, true, 900000, 20000 - 47 * 60, 20000 - 47 * 60, "OFF 47H"},
+      {"HGT, nothing seen: OFF", M_HGHT, false, 0, 0, 0, "OFF"},
+      {"HGT, a price but no height: the price's age", M_HGHT, true, 0, 0, 19940, "OFF 1H"},
+      {"MEM, tip 30 min: the height's", M_MEMP, true, 900000, 19970, 19995, "OFF 30M"},
+      {"SUP, price fresh, tip 2 h: the height's", M_SUPL, true, 900000, 19880, 19995, "OFF 2H"},
+      {"HLV, nothing seen: OFF", M_HALV, false, 0, 0, 0, "OFF"},
+      {"PRC, price 90 min: the price's", M_PRICE, true, 900000, 19995, 19910, "OFF 1H"},
+      {"PRC, no price: OFF", M_PRICE, false, 900000, 19995, 0, "OFF"},
+      {"SAT, price 3 days: days", M_SATS, true, 900000, 19995, 20000 - 3 * 1440, "OFF 3D"},
+      {"CAP, both, tip older: the older", M_MCAP, true, 900000, 19880, 19995, "OFF 2H"},
+      {"CAP, price but no height: OFF", M_MCAP, true, 0, 0, 19995, "OFF"},
+      {"CAP, height but no price: OFF", M_MCAP, false, 900000, 19995, 0, "OFF"},
+      {"FEE: OFF alone (no age claim)", M_FEES, true, 900000, 19995, 19995, "OFF"},
+      {"WAL: OFF alone", M_WALT, true, 900000, 19995, 19995, "OFF"},
+      {"MKT: OFF, not its reading's tag", M_FMKT, true, 900000, 19995, 19995, "OFF"},
+      {"BSK: OFF", M_FBSK, false, 0, 0, 0, "OFF"},
+    };
+    for (const T &t : off) {
+      dispMode = t.mode; haveData = t.have; blockHeight = t.height; lastHeightWake = t.heightAt;
+      lastFetchMin = t.priceAt;
+      char l[140]; snprintf(l, sizeof l, "OFFLINE tag: %s -> %s (%s)", t.label, t.want, tagNow());
+      check(!strcmp(tagNow(), t.want), l);
+    }
+    dispMode = M_HGHT; haveData = true; blockHeight = 900000; lastHeightWake = 19640; lastFetchMin = 19640;
+    captivePortal = true; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks PRTL");
+    captivePortal = false; fetchPending = true; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks FTCH");
+    fetchPending = false; inDocked = true; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks DOCK");
+    inDocked = false; tempMode = TEMP_HOT; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks HOT");
+    tempMode = TEMP_COLD; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks COLD");
+    tempMode = TEMP_OK; chargeNow = CS_CHARGING;
+    check(!strcmp(tagNow(), chargeTag(CS_CHARGING)),
+          "OFFLINE tag: on the cable the charger's state (CHG), as it outranks OLD; the summary carries OFF");
+    chargeNow = CS_FULL;
+    check(!strcmp(tagNow(), chargeTag(CS_FULL)), "OFFLINE tag: on the cable, full: the charger's state too");
+    dispMode = M_FEES; chargeNow = CS_CHARGING;
+    check(!strcmp(tagNow(), chargeTag(CS_CHARGING)), "OFFLINE tag: FEE on the cable: the charger's state");
+    dispMode = M_HGHT;
+    chargeNow = 0; travelActive = true; check(!strcmp(tagNow(), "TRVL"), "OFFLINE tag: a trip keeps TRVL");
+    travelActive = false; dispMode = M_WALT; walletScanArmed = true;
+    check(!strcmp(tagNow(), "SCAN"), "OFFLINE tag: SCAN, the one sweep a reconnect can arm, keeps SCAN");
+    walletScanArmed = false; offlineNow = false; dispMode = M_HGHT;
+    check(!strcmp(tagNow(), "OLD 6H"), "online again: the same face says OLD 6H");
   }
 
   // ---- MKT and BSK without a price: their BTC comparisons print no number ----
