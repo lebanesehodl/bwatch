@@ -57,7 +57,7 @@ if "  void drawJoeFace() {" in src:
 # the dock's teardown, after its own debounced pin reads saw the cable go
 # (from its exit line to its end, unchanged)
 _d = src.index("  void dockedLoop() {")
-_t = src.index('    Serial.println("[dock] exit (usb removed)");', _d)
+_t = src.index('    Serial.println(dockOffExit ? "[dock] exit (OFFLINE)" : "[dock] exit (usb removed)");', _d)
 _e = src.index("\n  }\n", _t) + len("\n  }")
 methods += "\n  void dockTeardown() {\n" + src[_t:_e] + "\n"
 if "  bool cellVolts(float &v) {" in src:
@@ -154,6 +154,7 @@ static uint32_t wakeMin;
 static bool travelActive = false;
 struct W {
   bool inDocked = false;
+  bool dockOffExit = false;        // OFFLINE's dock exit (offline_dock_test): never here, the cable goes
   uint32_t dockPriceMin = 0;        // the sketch's member: the dock's light price stamp
   bool battEstimated = false;
   float chgRateCache = -1.0f;
@@ -721,7 +722,7 @@ checks.append(('strcpy(tag, "CHG")' not in src and "strcpy(tag, chargeTag(charge
                "tag: CHG only via chargeTag(), never on any cable"))
 # Every observed disconnect ends the plug-in in one place
 checks.append(("      cableGone();\n" in extract("  int chargeState() {") and
-               "    cableGone();" in dock[dock.index('[dock] exit (usb removed)'):],
+               re.search(r"    (?:if \(!dockOffExit\) )?cableGone\(\);", dock[dock.index('[dock] exit (usb removed)'):]),
                "unplug: chargeState() and the dock's exit both end the plug-in through cableGone()"))
 # The hourly log samples the cell through cellVolts(), never after a check
 # made only before the sample
