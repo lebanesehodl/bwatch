@@ -555,7 +555,7 @@ footer a{color:var(--ink)}
         <div class="eyebrow">On the cable</div>
         <p>With the cable in, the faces, the wallet QR and the buttons work as on battery. The
         battery glyph shows a bolt, the corner reads <b>USB</b> unless a higher state such as
-        FTCH, SCAN, DOCK or TRVL has it, and About says <b>USB CABLE ONLY</b>. That is the whole
+        FTCH, SCAN, DOCK or TRVL has it, and About says <b>USB CABLE</b>. That is the whole
         report. The Watchy V3 cannot tell charging from finished: its charger's status line reaches
         the watch through two resistors, one to the cable's 5 V and one to the charger, and reads
         high both while the cell charges and once it is done. And on the cable the watch's
@@ -585,8 +585,13 @@ footer a{color:var(--ink)}
         a row. It ends after three wakes with the cell recovered, or at once on the cable. While
         it holds, the watch runs as Battery Saver: scheduled fetches at least sixty minutes apart, wallet
         sweeps every two hours while WAL is up, LIVE turning OLD at sixty-five minutes. Your saved choice in
-        My Watch › Battery is not changed, and returns when LOW ends. LOW starts no fetch, and its
-        end starts no catch-up one. A long UP, Sync NTP and the setup screens work as under Saver.
+        My Watch › Battery is not changed, and returns when LOW ends. LOW starts no fetch. When it
+        ends, fetches and wallet sweeps each keep Saver's gap until they next run, then follow
+        your choice, so nothing fires the moment LOW ends. A block alarm close to its block, and a
+        long UP, are never held back. Sync NTP and the setup screens work as under Saver.
+        While LOW, and until the first fetch after it, an alarm rings only on data that fetch
+        brought back: a fee alarm on a fee, a block alarm or confirmation on a block height. A
+        failed fetch, or a price alone, rings none.
         The Battery screen says <span class="mono">BATTERY LOW: SAVER FOR NOW</span>. After a restart, a
         low first reading puts LOW on at once. The count of wakes does not survive one.</p>
       </div>

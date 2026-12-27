@@ -66,7 +66,7 @@ vendored.
 
 | Step | Where |
 |---|---|
-| Charge | Plug in. The watch sleeps so the cell fills. The Watchy V3 cannot tell the watch whether it is charging or finished, so the corner reads USB, the glyph shows a bolt, About reads USB CABLE ONLY, and there is no level on the cable: go by the clock, then unplug to read the bars. DOCK does not open on its own; to open it, plug in and hold a button until the face has redrawn. |
+| Charge | Plug in. The watch sleeps so the cell fills. The Watchy V3 cannot tell the watch whether it is charging or finished, so the corner reads USB, the glyph shows a bolt, About reads USB CABLE, and there is no level on the cable: go by the clock, then unplug to read the bars. DOCK does not open on its own; to open it, plug in and hold a button until the face has redrawn. |
 | Out of charge | CHARGE TO RESUME holds until USB through voltage rebound and ordinary restarts with intact, readable settings. Update flash preserves the marker; full flash erases settings. See the manual, chapter 06. |
 | WiFi | MENU → Setup WiFi. Holds three networks — add a phone hotspot as one if you'd like. |
 | Wallet | MENU → Setup Wallet. Paste a **zpub**, never a seed. |
