@@ -59,7 +59,7 @@ def extract(sig):
 names = ["  int chargeState() {", "  static float median5(float *s) {", "  float batteryVolts() {",
          "  bool cellVolts(float &v) {", "  float cellNow(bool *fresh = nullptr) {",
          "  bool battLowNow() {", "  void lowEnds(const char *why) {",
-         "  void lowTick(float v, bool fresh) {", "  void drawBattery(int x, int y) {",
+         "  void lowTick(float v, bool fresh) {", "  void drawBattery(int x, int y, bool mark = true) {",
          "  int16_t restBattNow() {", "  void batteryAfterReset() {", "  uint8_t profileNow() {",
          "  uint32_t fetchFloorMin() {",
          "  uint32_t walletEveryMin() {", "  long staleAfter() {"]
@@ -72,7 +72,7 @@ if missing:
 methods = "\n".join(got[n] for n in names)
 # JOE's battery word, the lines between its glyph and its walker, unchanged
 _j = src.index("  void drawJoeFace() {")
-_a = src.index("    drawBattery(16, 160);\n", _j) + len("    drawBattery(16, 160);\n")
+_a = src.index("    drawBattery(16, 160", _j)
 _b = src.index("    drawWalker(80, 156);", _a)
 methods += "\n  // JOE's battery word, from drawJoeFace()\n  void joeBattery() {\n" + src[_a:_b] + "  }\n"
 # the profile enum and the lowAfterReset member, as the sketch has them
@@ -128,8 +128,11 @@ struct DisplayT {
     if (fy == 5 && fw == 3 && fh == 4 && (fx == 12 || fx == 16 || fx == 20)) bars++;
     else if (!(fx == 24 && fy == 5 && fw == 2 && fh == 4)) other++;   // not the nub
   }
-  void drawFastVLine(int vx, int, int, int) { if (vx >= 15 && vx <= 19) boltLines++; else if (vx == 29) bang++; else other++; }
-  void drawPixel(int px, int, int) { if (px == 29) bang++; else if (px != 15) other++; }
+  int joeBang = 0;                                     // the '!' beside JOE's glyph (16, 160)
+  void drawFastVLine(int vx, int vy, int, int) { if (vy == 160) { if (vx == 35) joeBang++; return; }
+    if (vx >= 15 && vx <= 19) boltLines++; else if (vx == 29) bang++; else other++; }
+  void drawPixel(int px, int py, int) { if (py == 167) { if (px == 35) joeBang++; return; }
+    if (px == 29) bang++; else if (px != 15) other++; }
 } display;
 // RTC memory
 static bool battLow; static uint8_t lowDownWakes, lowUpWakes;
@@ -374,6 +377,14 @@ static void joe() {
   check(cell.empty(), "JOE on the cell: no word, the bars are the level (no percentage)");
   check(usb == "USB" && usbLow == "USB", "JOE on the cable: USB, whatever GPIO10 says");
   check(lowW == "LOW", "JOE while LOW: LOW");
+  // the '!' beside the glyph: not when LOW is printed there (the word says it)
+  reset(); nextMinute(); cellV = 3.35f; battLow = true;
+  display.joeBang = 0; line();
+  int withLow = display.joeBang;
+  reset(); nextMinute(); cellV = 3.35f; battLow = false;
+  display.joeBang = 0; std::string quiet = line();
+  check(withLow == 0, "JOE while LOW at 0 bars: LOW beside the glyph, no '!' to run into it");
+  check(display.joeBang > 0 && quiet.empty(), "JOE at 0 bars, not LOW yet: the '!' (no word there)");
 }
 
 static void restFace() {
@@ -476,9 +487,10 @@ for t in ("chgSeenOn", "usbSeenWake", "runH", "runStartT", "chgFromPct", "shownB
         reads.append(line.strip())
     checks.append((len(uses) >= 2 and not reads,
                    "tombstone " + t + ": declared and written, never read" + (" (" + reads[0] + ")" if reads else "")))
-glyph = extract("  void drawBattery(int x, int y) {") or ""
+glyph = extract("  void drawBattery(int x, int y, bool mark = true) {") or ""
 checks.append(("bool cable = (chargeState() == CS_USB);" in glyph and "battBars(cellNow())" in glyph and
-               "if (cable) {" in glyph, "glyph: the bolt from the cable, the bars from the wake's reading"))
+               "if (cable) {" in glyph and "if (mark && !cable && bars == 0) {" in glyph,
+               "glyph: the bolt from the cable, the bars from the wake's reading, the '!' unless a word follows"))
 checks.append(("chargeAboutLine(cs)" in about and "strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX" in about and
                "battBars(cellNow())" in about and "Pwr  raw %.2fV%s" in about,
                "About: the bars and LOW, the raw reading as the diagnostic, the cable line"))

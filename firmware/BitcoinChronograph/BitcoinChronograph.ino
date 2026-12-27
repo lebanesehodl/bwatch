@@ -5652,7 +5652,9 @@ public:
   //   on battery         : 0-3 bars from the wake's raw reading
   //                        (battery_gauge.h), '!' beside it at none; the
   //                        outline alone with no reading this time
-  void drawBattery(int x, int y) {
+  // mark false: a word follows the glyph at once (LOW, OFF's age), and says
+  // it; the '!' would run into it (A's review of the renders, Dec 27)
+  void drawBattery(int x, int y, bool mark = true) {
     bool cable = (chargeState() == CS_USB);
     int bars = cable ? -1 : battBars(cellNow());
 
@@ -5672,7 +5674,7 @@ public:
       for (int i = 0; i < bars; i++) display.fillRect(x + 2 + 4 * i, y + 2, 3, 4, fg());
     }
 
-    if (!cable && bars == 0) {                     // low-battery mark
+    if (mark && !cable && bars == 0) {             // low-battery mark
       display.drawFastVLine(x + 19, y, 5, fg());
       display.drawPixel(x + 19, y + 7, fg());
     }
@@ -6978,7 +6980,7 @@ public:
     display.setTextColor(fg());
     display.setFont(NULL);
 
-    drawBattery(10, 3);
+    drawBattery(10, 3, !battLowNow());      // LOW beside it says it
     restBattShown = restBattNow();          // what it shows, for the redraw
     if (battLowNow()) {                     // REST/NIGHT has the corner
       display.setCursor(32, 3);
@@ -7074,10 +7076,11 @@ public:
       tmElements_t dt; breakTime(lt, dt);
       char clk[6]; snprintf(clk, 6, "%02d:%02d", dt.Hour, dt.Minute);
       display.setCursor(10, 3); display.print(clk); }
-    drawBattery(44, 3);
+    const bool offInRow = chargeState() != 0 || battLowNow();
+    drawBattery(44, 3, !offInRow);     // OFF's age follows it at once
     { const int tagX = 188 - (int)strlen(tag) * 6, lx = 66;
       char l[24] = "";
-      if (chargeState() != 0 || battLowNow()) offlineTag(l, sizeof l, offAge);
+      if (offInRow) offlineTag(l, sizeof l, offAge);
       if (l[0] && lx + (int)strlen(l) * 6 + 6 <= tagX) { display.setCursor(lx, 3); display.print(l); }
       display.setCursor(tagX, 3);
       display.print(tag); }
@@ -8820,7 +8823,7 @@ public:
     // JOE has no corner tag, so the word goes beside the glyph: USB on the
     // cable (the bolt's word, chargeTag()), LOW when LOW, nothing otherwise:
     // the bars are the level.
-    drawBattery(16, 160);
+    drawBattery(16, 160, !battLowNow());              // LOW beside it says it
     display.setCursor(16 + 23, 160);                  // clear of the low mark
     if (chargeState() == CS_USB) display.print("USB");
     else if (battLowNow()) display.print("LOW");

@@ -189,7 +189,8 @@ static(seq(dl, "blockHeight = h; lastHeightWake = wakeMin;", "offlineTipHeard();
 static(code.count("offlineLeave(false)") == 2 and code.count("offlineLeave(true)") == 1 and "offlineLeave();" not in code,
        "source: the joins (Setup WiFi, the first start) leave with everything owed; the try after its fetch")
 of = body("  void drawOfflineFace(const char *tag, long offAge) {", code)
-static("if (chargeState() != 0 || battLowNow()) offlineTag(l, sizeof l, offAge);" in of and
+static("const bool offInRow = chargeState() != 0 || battLowNow();" in of and
+       "drawBattery(44, 3, !offInRow);" in of and "if (offInRow) offlineTag(l, sizeof l, offAge);" in of and
        "drawChargeCard" not in of and "hoursLeft" not in of,
        "source: on the cable or LOW the summary keeps OFF in its top row (no hours), and draws no charging card")
 

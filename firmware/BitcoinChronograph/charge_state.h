@@ -24,10 +24,11 @@ static inline const char *chargeTag(int cs) {
 }
 
 // About's status line on the cable (9 pt bold mono, at most 18 characters,
-// the case temperature after it when it fits). The cable is all it can say:
-// the ADC reads the charger's rail while it is in, never the cell, so no
-// voltage is shown there either.
+// the case temperature after it when it fits: short enough that it always
+// does, " -15C" included). The cable is all it can say: the ADC reads the
+// charger's rail while it is in, never the cell, so no voltage is shown
+// there either.
 static inline const char *chargeAboutLine(int cs) {
-  return cs == CS_USB ? "USB  CABLE ONLY" : "";
+  return cs == CS_USB ? "USB  CABLE IN" : "";
 }
 #define CHARGE_ABOUT_MAX 18    // characters on that line

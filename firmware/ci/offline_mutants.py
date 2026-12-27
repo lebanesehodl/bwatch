@@ -116,7 +116,8 @@ M = [
  ("unit", HDR, "static inline bool offlineFresh(uint8_t owed, uint8_t feed) { return (owed & feed) == 0; }", "static inline bool offlineFresh(uint8_t owed, uint8_t feed) { return owed == 0 || feed == 0; }", "per-feed, not all-or-nothing"),
  ("path", INO, "      retEpoch = blockHeight / 2016L;        // next recap counts its days from\n", "", "B: a lagging retarget taken as seen"),
  ("path", INO, "      retStartT = 0;                         // a start the slow tier reads again\n", "", "B: the next recap's days not from the old start"),
- ("path", INO, "      if (chargeState() != 0 || battLowNow()) offlineTag(l, sizeof l, offAge);", "      if (false) offlineTag(l, sizeof l, offAge);", "on the cable (or LOW) the summary keeps OFF"),
+ ("path", INO, "    const bool offInRow = chargeState() != 0 || battLowNow();", "    const bool offInRow = false;", "on the cable (or LOW) the summary keeps OFF"),
+ ("charge", INO, "    drawBattery(16, 160, !battLowNow());", "    drawBattery(16, 160);", "B JOE: no '!' running into LOW"),
  # ---- the V3 battery (#71): "B " = the kill must be behavioural ----
  ("gauge", GAU, "#define BATT_BAR3_V    3.85f", "#define BATT_BAR3_V    3.86f", "B bars: 3 from 3.85 V"),
  ("gauge", GAU, "  if (raw >= BATT_BAR2_V) return 2;", "  if (raw > BATT_BAR2_V) return 2;", "B bars: 2 at exactly 3.60 V"),

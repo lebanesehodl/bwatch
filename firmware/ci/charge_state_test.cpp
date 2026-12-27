@@ -21,11 +21,13 @@ int main() {
   check(!strcmp(chargeTag(CS_CELL), ""), "tag: nothing for the cell (the caller shows its own)");
   // About's line: the cable, honestly, and nothing about charging or full
   const char *u = chargeAboutLine(CS_USB);
-  check(!strcmp(u, "USB  CABLE ONLY"), "About on the cable: USB  CABLE ONLY");
+  check(!strcmp(u, "USB  CABLE IN"), "About on the cable: USB  CABLE IN");
   check(strstr(u, "CHARG") == NULL && strstr(u, "FULL") == NULL && strstr(u, "CHECK") == NULL &&
         strstr(u, "UNKNOWN") == NULL, "About on the cable: no charging, full, checking or unknown claim");
   check(strlen(u) <= CHARGE_ABOUT_MAX, "About's cable line fits its 18 characters");
   check(strlen(u) + 3 <= CHARGE_ABOUT_MAX, "a one-digit case temperature (\" 9C\") still fits after it");
+  check(strlen(u) + 4 <= CHARGE_ABOUT_MAX, "a two-digit one (\" 21C\") fits too");
+  check(strlen(u) + 5 <= CHARGE_ABOUT_MAX, "and a two-digit frost (\" -15C\")");
   check(!strcmp(chargeAboutLine(CS_CELL), ""), "About: nothing from this header on the cell");
   printf("charge_state_test: %d checks, %d failed\n", checks, fails);
   return fails;
