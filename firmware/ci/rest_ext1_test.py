@@ -221,6 +221,9 @@ struct Watch {
   bool dockAsked = false, plugInNow = false; void stepsTick() {}
   bool eventPress(int) { return false; } int pressedNow() { return -1; }
   void afterGuard() { n.carriesOn++; n.faces++; }
+  // the diagnostics (diag_record.h): their own test is diag_path_test.py
+  void diagOnReset(int) {} void diagAfterCheck(int, uint8_t, uint8_t, uint8_t, float, bool) {}
+  void diagAfterClear() {}
   // the handler's surroundings
   bool heldFor(int, unsigned long) { return false; }
   void waitAllRelease() {}

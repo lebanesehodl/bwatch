@@ -47,6 +47,7 @@
 #include "price_input.h"        // the Coinbase answers, checked whole
 #include "price_fetch.h"        // one price: Coinbase, else BitPay, bounded
 #include "rest_guard.h"         // out of charge: when the watch stops
+#include "diag_record.h"        // the last reset and rest, for About: diagnostics only
 #include "charge_state.h"       // what the charger is doing, from its pin
 #include "offline_mode.h"       // OFFLINE: the radio off by the wearer's choice
 #include "qrcodegen_local.h"    // ricmoo/QRCode, vendored into the sketch
@@ -5594,6 +5595,7 @@ public:
     }
     if (chargeState() != CS_CELL) return false;
     v = median5(s);
+    cellLo = s[0]; cellHi = s[4];        // sorted by median5: diagnostics only
     return true;
   }
 
@@ -8962,6 +8964,85 @@ public:
       Serial.printf("[batt] rest flag: writing %u failed (%s)\n", v, esp_err_to_name(e));
     return e == ESP_OK;
   }
+
+  // ---- diagnostics (diag_record.h): the last MCU reset and the last CHARGE
+  // TO RESUME, for About and the serial log (OP, Dec 27). Written only where
+  // the watch already acts: once on a run that began with a reset, when a
+  // rest begins, when USB ends one, and once when a reset run holds a rest
+  // with no entry on record. Never on an ordinary wake, never on a held wake.
+  // Nothing here is read back into a decision: the check and its flash
+  // marker (rest1) run exactly as without it, whatever a diagnostics read or
+  // write returns. Its own key, its own commit, after rest1's.
+  DiagRec diag = diagFresh();
+  uint8_t diagSt = DS_UNREAD;
+  bool diagResetDue = false;            // this reset run's note, not yet written
+  float cellLo = 0, cellHi = 0;         // the last sample's lowest and highest of five
+  void diagLoad() {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("btcchrono", NVS_READONLY, &h);
+    if (e == ESP_ERR_NVS_NOT_FOUND) { diag = diagFresh(); diagSt = DS_NONE; return; }
+    if (e != ESP_OK) { diag = diagFresh(); diagSt = DS_UNKNOWN;
+      Serial.printf("[diag] open %s: UNKNOWN\n", esp_err_to_name(e)); return; }
+    size_t n = sizeof diag;
+    esp_err_t g = nvs_get_blob(h, DIAG_KEY, &diag, &n);
+    nvs_close(h);
+    diagSt = diagFrom(diag, g == ESP_OK, g == ESP_ERR_NVS_NOT_FOUND, n);
+    if (diagSt == DS_UNKNOWN) Serial.printf("[diag] read %s (%u bytes): UNKNOWN\n", esp_err_to_name(g), (unsigned)n);
+  }
+  void diagSave() {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("btcchrono", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+      e = nvs_set_blob(h, DIAG_KEY, &diag, sizeof diag);
+      if (e == ESP_OK) e = nvs_commit(h);
+      nvs_close(h);
+    }
+    diagSt = e == ESP_OK ? DS_OK : DS_FAILED;
+    if (e != ESP_OK) Serial.printf("[diag] write failed (%s): DIAG WRITE FAILED\n", esp_err_to_name(e));
+    diagSerial("saved");
+  }
+  void diagSerial(const char *what) {
+    char l[DIAG_LINE_MAX + 1]; diagLine(l, sizeof l, diag, diagSt);
+    Serial.printf("[diag] %s: %s | reset %s x%u at %lu | rest %s why %s wake %s low %u kept %u "
+                  "med %u lo %u hi %u mV, x%u at %lu, %s\n", what, l,
+                  diagResetName(diag.rstWhy), (unsigned)diag.rstCount, (unsigned long)diag.rstAt,
+                  diagRouteName(diag.route), diagResetName(diag.why), diagWakeName(diag.wake),
+                  (unsigned)diag.lowWakes, (unsigned)diag.kept, (unsigned)diag.vMed,
+                  (unsigned)diag.vLo, (unsigned)diag.vHi, (unsigned)diag.restCount,
+                  (unsigned long)diag.restAt, diag.open ? "open" : "closed");
+  }
+  // a run that began with a reset (the check's first): noted, written after it
+  void diagOnReset(int why) {
+    diagLoad();
+    diagResetDue = diagNoteReset(diag, (uint8_t)why, rtcNow());
+  }
+  // after every check, with what it was given and decided (rest_guard.h)
+  void diagAfterCheck(int g, uint8_t run0, uint8_t rest0, uint8_t low0, float v, bool fresh) {
+    bool due = diagResetDue;
+    diagResetDue = false;
+    const bool resetRun = run0 != RUN_WAKE;
+    const bool wasResting = rest0 != RESTING_NO || (resetRun && restKept != KEPT_NONE);
+    if (g == RG_PAINT) {                       // a rest began in this check
+      if (diagSt == DS_UNREAD) diagLoad();
+      uint8_t route = resting == RESTING_BROWNOUT ? DR_BROWNOUT
+                    : resetRun ? DR_RESET_LOW : DR_TWO_WAKES;
+      diagEnter(diag, route, (uint8_t)esp_reset_reason(), (uint8_t)esp_sleep_get_wakeup_cause(),
+                low0, restKept, v, fresh ? cellLo : 0, fresh ? cellHi : 0, rtcNow());
+      due = true;
+    } else if (g == RG_HOLD && resetRun) {     // held from flash: noted if none is on record
+      if (diagHeld(diag, (uint8_t)esp_reset_reason(), (uint8_t)esp_sleep_get_wakeup_cause(),
+                   restKept, rtcNow())) due = true;
+    } else if (g == RG_GO && wasResting && resting == RESTING_NO) {   // USB ended it
+      if (diagSt == DS_UNREAD) diagLoad();
+      if (diagCleared(diag)) due = true;
+    }
+    if (due) diagSave();
+  }
+  // USB ended a rest on the button path (restStopsPress)
+  void diagAfterClear() {
+    if (diagSt == DS_UNREAD) diagLoad();
+    if (diagCleared(diag)) diagSave();
+  }
   // A rest ends the run here, whoever drew: nothing after the check may
   // draw, buzz or start the radio. Watchy's showWatchFace() is not virtual,
   // so on a reset, returning from the draw would run the library's own full
@@ -8978,8 +9059,11 @@ public:
   // rest ends, flash first (rest_guard.h).
   bool restStopsPress() {
     if (resting == RESTING_NO) return false;
-    return restHoldsButtons(resting, chargeState() != 0,
-                            [this](uint8_t v) { return storeRest(v); });
+    const uint8_t dRest = resting;
+    bool stop = restHoldsButtons(resting, chargeState() != 0,
+                                 [this](uint8_t v) { return storeRest(v); });
+    if (dRest != RESTING_NO && resting == RESTING_NO) diagAfterClear();   // diagnostics
+    return stop;
   }
   void drawFaceBody() {
     sanitizeState();
@@ -9005,13 +9089,16 @@ public:
                 : why == ESP_RST_BROWNOUT  ? RUN_BROWNOUT : RUN_BOOT;
         restKept = restRun == RUN_WAKE ? (uint8_t)KEPT_NONE : loadRest();
         if (restRun != RUN_WAKE) batteryAfterReset();   // its RTC state, afresh
+        if (restRun != RUN_WAKE) diagOnReset(why);       // diagnostics: noted
       }
       float wakeV = -1; bool wakeFresh = false;  // the reading, if it took one
+      const uint8_t dRun = restRun, dRest = resting, dLow = restLowWakes;   // for the diagnostics
       int g = restGuard(resting, restLowWakes, chargeState() != 0,
                         restRun, restKept,
                         [this, &wakeV, &wakeFresh](bool &f) {
                           wakeV = cellNow(&f); wakeFresh = f; return wakeV; },
                         [this](uint8_t v) { return storeRest(v); });
+      diagAfterCheck(g, dRun, dRest, dLow, wakeV, wakeFresh);   // reads nothing back
       if (g == RG_PAINT) {              // flash was written first (rest_guard.h)
         Serial.println(resting == RESTING_BROWNOUT
           ? "[batt] brownout reset on the cell: resting until a charger"
@@ -13580,6 +13667,13 @@ public:
           y += 18; display.setCursor(0, y); display.printf("Open %ld", openedHeight);
         }
       } }
+    // the last reset and rest (diag_record.h), in the 6 px font under the
+    // rest: a read, never a write; the detail goes to the serial log
+    { if (diagSt == DS_UNREAD) diagLoad();
+      char dl[DIAG_LINE_MAX + 1]; diagLine(dl, sizeof dl, diag, diagSt);
+      display.setFont(NULL); display.setCursor(0, 191); display.print(dl);
+      display.setFont(&FreeMonoBold9pt7b);
+      diagSerial("about"); }
 
     display.display(true);
 

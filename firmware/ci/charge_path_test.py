@@ -148,6 +148,8 @@ struct W {
   bool inDocked = false;
   int fg() { return 1; }
   uint32_t rtcNow() { return nowS; }
+  // the diagnostics (diag_record.h): their own test is diag_path_test.py
+  float cellLo = 0, cellHi = 0;
   float rawVolts() {
     ++adcReads;
     float v = usbIn ? railV : (cellV > ADC_TOP ? ADC_TOP : cellV);   // the V3's ADC saturates

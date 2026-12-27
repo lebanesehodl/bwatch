@@ -179,6 +179,8 @@ struct Watch {
   // the stack's own (#49, #25): the draw's wrapper clears these; JOE's steps
   bool dockAsked = false, plugInNow = false; void stepsTick() {}
   void afterGuard() { n.carriesOn++; }
+  // the diagnostics (diag_record.h): their own test is diag_path_test.py
+  void diagOnReset(int) {} void diagAfterCheck(int, uint8_t, uint8_t, uint8_t, float, bool) {}
 '''
 
 post = r'''
