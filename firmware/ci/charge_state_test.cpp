@@ -21,7 +21,7 @@ int main() {
   check(!strcmp(chargeTag(CS_CELL), ""), "tag: nothing for the cell (the caller shows its own)");
   // About's line: the cable, honestly, and nothing about charging or full
   const char *u = chargeAboutLine(CS_USB);
-  check(!strcmp(u, "USB  CABLE IN"), "About on the cable: USB  CABLE IN");
+  check(!strcmp(u, "USB  CABLE"), "About on the cable: USB  CABLE");
   check(strstr(u, "CHARG") == NULL && strstr(u, "FULL") == NULL && strstr(u, "CHECK") == NULL &&
         strstr(u, "UNKNOWN") == NULL, "About on the cable: no charging, full, checking or unknown claim");
   check(strlen(u) <= CHARGE_ABOUT_MAX, "About's cable line fits its 18 characters");

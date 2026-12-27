@@ -29,6 +29,6 @@ static inline const char *chargeTag(int cs) {
 // charger's rail while it is in, never the cell, so no voltage is shown
 // there either.
 static inline const char *chargeAboutLine(int cs) {
-  return cs == CS_USB ? "USB  CABLE IN" : "";
+  return cs == CS_USB ? "USB  CABLE" : "";   // OP's choice, Dec 27
 }
 #define CHARGE_ABOUT_MAX 18    // characters on that line
