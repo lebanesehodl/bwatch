@@ -306,7 +306,7 @@ if command -v sha256sum >/dev/null; then sha256=(sha256sum); else sha256=(shasum
   fi
   echo
   echo "Update a watch that already runs BWATCH firmware, keeping its settings"
-  echo "(Wi-Fi, wallet, Lightning address, time zone, battery calibration):"
+  echo "(Wi-Fi, wallet, Lightning address, time zone):"
   echo "  esptool.py --chip $mcu write_flash 0xe000 $name-update.bin"
   echo "New watch, or starting over. This ERASES all of those settings:"
   echo "  esptool.py --chip $mcu write_flash 0x0 $name-full.bin"
