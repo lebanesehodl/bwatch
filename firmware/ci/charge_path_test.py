@@ -364,6 +364,12 @@ static void saver() {
   reset(); battProfile = 0; battLow = true; lowTail = 3; usbIn = true;
   check(w.profileNow() == 0 && w.fetchFloorMin() == 0 && w.walletEveryMin() == WALLET_EVERY_MIN && lowTail == 0 &&
         !w.lowJudgesFresh(), "on the cable LOW and its tail are over: the saved profile");
+  // the tail alone (LOW already over), then the cable: the tail ends too
+  reset(); battProfile = 0; battLow = false; lowTail = 3; usbIn = false;
+  bool tailOnCell = w.fetchFloorMin() == 60 && w.lowJudgesFresh();
+  usbIn = true;
+  check(tailOnCell && w.chargeState() == CS_USB && lowTail == 0 && w.fetchFloorMin() == 0 && !w.lowJudgesFresh(),
+        "LOW's tail, then the cable: the tail over at once (the cable's own rules)");
   w.inDocked = true;
   check(w.fetchFloorMin() == 0 && w.walletEveryMin() == WALLET_EVERY_MIN, "docked: the dock's own pace");
 }

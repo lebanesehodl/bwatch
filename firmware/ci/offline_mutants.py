@@ -138,7 +138,7 @@ M = [
  ("charge", INO, "    bool after = lowAfterReset;", "    bool after = false;", "B LOW decided again after a reset"),
  ("path", INO, "      lowTail = LT_FETCH | LT_WALLET;                  // Saver until each runs", "      lowTail = 0;                  // Saver until each runs", "B no catch-up when LOW ends (the tail)"),
  ("path", INO, "    return (lowTail & tail) ? (uint8_t)BATT_SAVER : profileNow();", "    return profileNow();", "B the tail keeps Saver's gaps"),
- ("path", INO, "    if (fetchTried) lowTail &= (uint8_t)~LT_FETCH;   // after its judgements", "", "B the fetch tail ends with its try"),
+ ("path", INO, "    if (fetchTried) lowTail &= (uint8_t)~LT_FETCH;   // after its judgements", "    if (false && fetchTried) lowTail &= (uint8_t)~LT_FETCH;   // after its judgements", "B the fetch tail ends with its try"),
  ("path", INO, "    const bool feeOk = offlineFresh(offCatchUp, OFF_CU_FEE) && (!lowFresh || feeHeardRun);", "    const bool feeOk = offlineFresh(offCatchUp, OFF_CU_FEE) && (!lowFresh || true);", "B LOW: the fee alarm waits for a fee answer"),
  ("path", INO, "    const bool tipOk = offlineFresh(offCatchUp, OFF_CU_TIP) && (!lowFresh || tipHeardRun);", "    const bool tipOk = offlineFresh(offCatchUp, OFF_CU_TIP) && (!lowFresh || true);", "B LOW: block and confirmation alarms wait for a tip answer"),
  ("path", INO, "  bool lowJudgesFresh() { return battLowNow() || (lowTail & LT_FETCH); }", "  bool lowJudgesFresh() { return battLowNow(); }", "B the tail judges only fresh answers too"),
