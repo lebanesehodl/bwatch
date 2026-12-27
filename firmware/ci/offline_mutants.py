@@ -138,12 +138,13 @@ M = [
  ("charge", INO, "    if (!fresh || !(v > 0.5f)) return;", "    if (!(v > 0.5f)) return;", "B LOW counts wakes, not draws"),
  ("charge", INO, "    bool after = lowAfterReset;", "    bool after = false;", "B LOW decided again after a reset"),
  ("path", INO, "      lowTail |= LT_SCHED;                             // Saver until each runs", "      lowTail |= 0;                             // Saver until each runs", "B no catch-up when LOW ends (the tail)"),
- ("path", INO, "      lowTail = LT_FEE | LT_TIP;                       // LOW is Saver itself;", "      lowTail = 0;                       // LOW is Saver itself;", "B LOW marks the feeds unanswered"),
+ ("charge", INO, "      lowTail = LT_FEE | LT_TIP;                       // LOW is Saver itself;", "      lowTail = 0;                       // LOW is Saver itself;", "B LOW marks the feeds unanswered"),
  ("path", INO, "    if (battLow) lowTail |= LT_FEE | LT_TIP;   // every LOW wake: the feeds judge", "    if (false) lowTail |= LT_FEE | LT_TIP;   // every LOW wake: the feeds judge", "B every LOW wake marks the feeds"),
  ("path", INO, "  bool lowFeeOk() { return feeHeardRun || (!battLowNow() && !(lowTail & LT_FEE)); }", "  bool lowFeeOk() { return feeHeardRun || !battLowNow(); }", "B after LOW the fee alarm waits for a fee"),
  ("path", INO, "  bool lowTipOk() { return tipHeardRun || (!battLowNow() && !(lowTail & LT_TIP)); }", "  bool lowTipOk() { return tipHeardRun || !battLowNow(); }", "B after LOW the tip's judgements wait for a tip"),
  ("path", INO, "    if (!battLow) lowTail &= (uint8_t)~LT_FEE;   // after LOW: the fee is fresh", "    if (false) lowTail &= (uint8_t)~LT_FEE;   // after LOW: the fee is fresh", "B a fee answer after LOW frees the fee"),
- ("path", INO, "    if (!battLow) lowTail &= (uint8_t)~LT_FEE;   // after LOW: the fee is fresh", "    if (true) lowTail &= (uint8_t)~LT_FEE;   // after LOW: the fee is fresh", "B a fee answered in LOW frees nothing after it"),
+# (not run: `if (!battLow)` -> `if (true)` in offlineFeeHeard is equivalent while every LOW
+#  wake, the recovery wake included, re-marks LT_FEE | LT_TIP at lowTick's top before any fetch)
  ("path", INO, "    if (!battLow) lowTail &= (uint8_t)~LT_TIP;   // after LOW: the tip is fresh", "    if (false) lowTail &= (uint8_t)~LT_TIP;   // after LOW: the tip is fresh", "B a tip answer after LOW frees the tip"),
  ("path", INO, "    if (!lowTipOk()) return false;     // LOW: no moment from a cached height", "    if (false) return false;     // LOW: no moment from a cached height", "B no moment from a cached height"),
  ("path", INO, "!travelActive && lowTipOk()) millionScreen();", "!travelActive) millionScreen();", "B no million from a cached height"),
