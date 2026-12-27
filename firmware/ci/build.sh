@@ -203,6 +203,14 @@ python3 "$here/offline_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" 
 python3 "$here/offline_dock_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
   "$tmp/offline_dock" "$cxx"
 
+# diagnostics (diag_record.h): the last reset and rest, for About; the record's
+# rules, then the sketch's own check writing it, with its writes failing
+"$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
+  "$here/diag_record_test.cpp" -o "$tmp/diag_record_test"
+"$tmp/diag_record_test"
+python3 "$here/diag_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/diag_path" "$cxx"
+
 # The commit this builds, stamped into the firmware for About (FW_ID in the
 # sketch) and into the images' names below: the same seven characters.
 commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"

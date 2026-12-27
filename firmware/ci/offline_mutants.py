@@ -23,7 +23,8 @@ bars, LOW, Saver and RTC migration on the sketch's own code),
 gauge = battery_gauge_test.cpp, rest = rest_guard_test.cpp (CHARGE TO
 RESUME), boot = rest_boot_test.py (the library's reset path; it needs the
 pinned Watchy source, from $WATCHY_SRC or build.sh's own download under
-firmware/ci/.build in the current checkout).
+firmware/ci/.build in the current checkout), diag = diag_path_test.py and
+dunit = diag_record_test.cpp (the diagnostics record).
 For the battery's mutants (their reason starts with "B ") a kill must also
 be behavioural: a failed check that ran the code, not only a check of the
 source text. A source-only kill is counted against the run.
@@ -33,6 +34,7 @@ INO = "firmware/BitcoinChronograph/BitcoinChronograph.ino"
 HDR = "firmware/BitcoinChronograph/offline_mode.h"
 GAU = "firmware/BitcoinChronograph/battery_gauge.h"
 RST = "firmware/BitcoinChronograph/rest_guard.h"
+DGR = "firmware/BitcoinChronograph/diag_record.h"
 WATCHY = os.environ.get("WATCHY_SRC", os.path.abspath("firmware/ci/.build/sketchbook/libraries/Watchy/src"))
 M = [
  # the radio
@@ -181,6 +183,26 @@ M = [
  ("rest", RST, "    if (!store(RESTING_NO)) return RG_HOLD;       // rule 2", "    store(RESTING_NO);       // rule 2", "B a failed USB clear holds"),
  ("rest", RST, "  if (resting != RESTING_NO) return RG_HOLD;      // rule 4", "  if (false && resting != RESTING_NO) return RG_HOLD;      // rule 4", "B a rest is held quietly (one paint)"),
  ("rest", RST, "  if (resting != RESTING_NO) return RG_HOLD;      // rule 4", "  if (resting != RESTING_NO) { bool f = false; if (readV(f) >= 3.5f) { resting = RESTING_NO; return RG_GO; } return RG_HOLD; }      // rule 4", "B USB only: no rebound exit"),
+ # the diagnostics (diag_record.h; diag_path_test.py, diag_record_test.cpp)
+ ("diag", DGR, "  if (d.open) return false;\n  diagEnter(d, DR_HELD", "  if (false) return false;\n  diagEnter(d, DR_HELD", "B a held rest never overwrites the entry on record"),
+ ("diag", DGR, "  if (d.rstCount >= DIAG_RST_MAX) return false;", "  if (false && d.rstCount >= DIAG_RST_MAX) return false;", "B a reset loop's writes stop"),
+ ("diag", DGR, "  if (d.rstCount >= DIAG_RST_MAX) return false;", "  if (d.rstCount >= DIAG_RST_MAX && d.rstWhy == why) return false;", "B one global stop, not one per reason"),
+ ("diag", DGR, "#define DIAG_RST_MAX 15", "#define DIAG_RST_MAX 254", "B the reset loop's stop is 15, not 254"),
+ ("diag", DGR, "  d.rstWhy = why;\n  d.rstCount++;", "  d.rstWhy = why;", "B every reset counted"),
+ ("diag", INO, "                    : resetRun ? DR_RESET_LOW : DR_TWO_WAKES;", "                    : DR_TWO_WAKES;", "B a reset's low reading is RESET, not 2WAKE"),
+ ("diag", INO, "      uint8_t route = resting == RESTING_BROWNOUT ? DR_BROWNOUT", "      uint8_t route = false ? DR_BROWNOUT", "B a brownout's rest is BRWN"),
+ ("diag", INO, "                low0, restKept, v, fresh ? cellLo : 0, fresh ? cellHi : 0, rtcNow());\n      due = true;", "                low0, restKept, v, fresh ? cellLo : 0, fresh ? cellHi : 0, rtcNow());", "B a rest's entry is written"),
+ ("diag", INO, "      if (diagCleared(diag)) due = true;", "      if (false && diagCleared(diag)) due = true;", "B USB's end of a rest is written"),
+ ("diag", INO, "    if (dRest != RESTING_NO && resting == RESTING_NO) diagAfterClear();   // diagnostics", "    if (false && dRest != RESTING_NO && resting == RESTING_NO) diagAfterClear();   // diagnostics", "B USB on a press: the end is written"),
+ ("diag", INO, "    const bool resetRun = run0 != RUN_WAKE;\n    bool due = false;", "    const bool resetRun = run0 != RUN_WAKE;\n    bool due = true;", "B no write on an ordinary wake"),
+ ("diag", INO, "        if (restRun != RUN_WAKE) diagResetWhy = (uint8_t)why;   // diagnostics: noted, no I/O", "        if (restRun != RUN_WAKE) { diagResetWhy = (uint8_t)why; diagLoad(); }   // diagnostics: noted, no I/O", "B nothing read before the check's reading"),
+ ("diag", INO, "    if (resetRun) { diagLoad(); due = diagNoteReset(diag, diagResetWhy, rtcNow()); }", "    if (false && resetRun) { diagLoad(); due = diagNoteReset(diag, diagResetWhy, rtcNow()); }", "B a reset run notes its reason"),
+ ("diag", INO, "    cellLo = s[0]; cellHi = s[4];        // sorted by median5: diagnostics only", "    cellLo = s[1]; cellHi = s[3];        // sorted by median5: diagnostics only", "the sample's own extremes (source)"),
+ ("diag", INO, "    diagSt = e == ESP_OK ? DS_OK : DS_FAILED;", "    diagSt = DS_OK;", "B a failed write says so"),
+ ("dunit", DGR, "  if (!ok || n != sizeof(DiagRec) || d.ver != DIAG_VER) { d = diagFresh(); return DS_UNKNOWN; }", "  if (!ok || n != sizeof(DiagRec)) { d = diagFresh(); return DS_UNKNOWN; }", "B another version reads UNKNOWN"),
+ ("dunit", DGR, "  if (st == DS_FAILED) { snprintf(out, n, \"DIAG WRITE FAILED\"); return; }", "", "B About says a failed write"),
+ ("dunit", DGR, "  if (!(v > 0.5f) || v > 9.99f) return 0;", "  if (!(v > 0.5f)) return 0;", "B an absurd figure is none"),
+ ("dunit", DGR, "  unsigned c = d.rstCount > DIAG_RST_MAX ? DIAG_RST_MAX : d.rstCount;", "  unsigned c = d.rstCount;", "B a stored count past the stop still reads x15+"),
 ]
 
 
@@ -200,10 +222,12 @@ def run(kind, root):
         c = ["python3", os.path.join(w, "ci/price_dock_test.py"), os.path.join(s, "BitcoinChronograph.ino"), s, t]
     elif kind == "charge":
         c = ["python3", os.path.join(w, "ci/charge_path_test.py"), os.path.join(s, "BitcoinChronograph.ino"), s, t, "c++"]
+    elif kind == "diag":
+        c = ["python3", os.path.join(w, "ci/diag_path_test.py"), os.path.join(s, "BitcoinChronograph.ino"), s, t, "c++"]
     elif kind == "boot":
         c = ["python3", os.path.join(w, "ci/rest_boot_test.py"), os.path.join(s, "BitcoinChronograph.ino"), s, WATCHY, t, "c++"]
-    elif kind in ("gauge", "rest"):
-        src = "battery_gauge_test.cpp" if kind == "gauge" else "rest_guard_test.cpp"
+    elif kind in ("gauge", "rest", "dunit"):
+        src = {"gauge": "battery_gauge_test.cpp", "rest": "rest_guard_test.cpp", "dunit": "diag_record_test.cpp"}[kind]
         exe = os.path.join(t, "u"); os.makedirs(t, exist_ok=True)
         r = subprocess.run(["c++", "-std=c++11", "-Wall", "-Wextra", "-Werror", "-I", s,
                             os.path.join(w, "ci", src), "-o", exe], capture_output=True, text=True)
@@ -245,7 +269,7 @@ for i, why, n in bad: print(f"{i:2} PATTERN MATCHES {n} TIMES: {why}")
 if bad: print(f"{len(bad)} patterns do not match {commit[:7]}: nothing run"); sys.exit(2)
 if not os.path.exists(os.path.join(WATCHY, "Watchy.cpp")):
     print("no Watchy source at", WATCHY, "(set WATCHY_SRC, or run build.sh once): nothing run"); sys.exit(3)
-ctl = {k: run(k, pristine)[0] for k in ("path", "dock", "tag", "unit", "charge", "gauge", "rest", "boot")}
+ctl = {k: run(k, pristine)[0] for k in ("path", "dock", "tag", "unit", "charge", "gauge", "rest", "boot", "diag", "dunit")}
 print("unmutated:", ctl)
 if any(v != "pass" for v in ctl.values()): print("an unmutated control does not pass: nothing run"); sys.exit(3)
 killed, survived, invalid = 0, [], []

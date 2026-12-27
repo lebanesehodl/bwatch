@@ -597,8 +597,11 @@ static void callSite(const char *ino) {
                   "restRun=why==ESP_RST_DEEPSLEEP?RUN_WAKE"
                   ":why==ESP_RST_BROWNOUT?RUN_BROWNOUT:RUN_BOOT;"
                   "restKept=restRun==RUN_WAKE?(uint8_t)KEPT_NONE:loadRest();"
-                  "if(restRun!=RUN_WAKE)batteryAfterReset();}floatwakeV=-1;boolwakeFresh=false;intg=",
-          "source: the run and flash's answer are read once per run, only after a reset");
+                  "if(restRun!=RUN_WAKE)batteryAfterReset();"
+                  "if(restRun!=RUN_WAKE)diagResetWhy=(uint8_t)why;}floatwakeV=-1;boolwakeFresh=false;"
+                  "constuint8_tdRun=restRun,dRest=resting,dLow=restLowWakes;intg=",
+          "source: the run and flash's answer are read once per run, only after a reset "
+          "(the diagnostics note it, diag_path_test.py)");
   } else check(false, "source: the once-per-run block is found before the check");
   check(count(s, "restRun = ") == 2 &&
         s.find("RTC_DATA_ATTR uint8_t restRun") == std::string::npos,

@@ -67,6 +67,8 @@ struct Watch {
   uint8_t resting = RESTING_NO, coldLowVolt = 0;
   uint8_t flash = RESTING_NO; int flashWrites = 0; bool flashFails = false;
   bool storeRest(uint8_t v) { ++flashWrites; if (flashFails) return false; flash = v; return true; }
+  // the diagnostics (diag_record.h): their own test is diag_path_test.py
+  void diagAfterClear() {}
   int guiState = WATCHFACE_STATE, menuLevel = 0, menuIndex = 0, restState = REST_NONE;
   int evQueue = 0, evShown = 0, dispMode = 0, walletView = 0;
   bool shipMode = false, buttonWake = false, pressRun = false, fetchPending = false,
