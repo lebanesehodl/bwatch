@@ -13,7 +13,8 @@ it can run. NVS is a fake with the IDF's return codes and failures that can
 leave the old value or the new one.
 
 For every reset reason, flash state, USB state, reading and COLD case on a
-reset, and for the minute wake and the USB wake, it counts what the run did:
+reset, and for the minute wake and the USB wake (two low wakes in a row
+before a rest, rest_guard.h API 4), it counts what the run did:
 library and sketch refreshes, buzzes, carrying on to the face (and so, after
 a reset, the radio), NVS writes and sleeps. Then the cases around them: an
 interrupted first paint, failed and half-failed writes.
@@ -148,7 +149,9 @@ struct Watch {
   int guiState = WATCHFACE_STATE; bool alreadyInMenu = false, USB_PLUGGED_IN = false;
   long gmtOffset = 0;
   // RTC memory (a reset builds a new Watch: reloaded)
-  uint8_t resting = RESTING_NO, coldLowVolt = 0, tempMode = TEMP_OK;
+  uint8_t resting = RESTING_NO, restLowWakes = 0, tempMode = TEMP_OK;
+  bool lowAfterReset = false;        // the run's (LOW, battery_gauge.h)
+  int afterResets = 0; void batteryAfterReset() { afterResets++; restLowWakes = 0; lowAfterReset = true; }
   bool paintedDark = false;
   // the run
   bool restRunAsked = false;
@@ -161,9 +164,11 @@ struct Watch {
   bool usbPresent() { return sUsb; }
   void leaveShipMode(const char *) {} void bootGenesis() {} void firstStartWifi() {}
   void shipSleep() {}
-  void updateTempMode() { tempMode = sCold ? TEMP_COLD : TEMP_OK; if (!sCold) coldLowVolt = 0; }
+  void updateTempMode() { tempMode = sCold ? TEMP_COLD : TEMP_OK; }
   int chargeState() { return sUsb; }
-  float battVoltsTrue() { return sVolts; }
+  // the wake's raw reading: each run is one wake, so its first is fresh
+  float cellNow(bool *f = nullptr) { if (f) *f = !sUsb; return sUsb ? -1.0f : sVolts; }
+  int lowTicks = 0; void lowTick(float, bool) { lowTicks++; }
   void restingScreen() { n.paints++; if (sInterruptPaint) throw Reset(); displayFull(); }
   void displayFull() { n.sketchFull++; justFull = true; }
   void partialSync() { n.sketchPartial++; }
@@ -227,12 +232,14 @@ static void resets() {
     if (r == ESP_RST_DEEPSLEEP) continue;
     for (const FlashCase &f : FC)
       for (int usb = 0; usb <= 1; usb++)
-        for (float v : { 3.30f, 3.90f })
+        for (float v : { 3.29f, 3.90f })
           for (int cold = 0; cold <= 1; cold++) {
             setFlash(f); sUsb = usb; sVolts = v; sCold = cold; sInterruptPaint = false;
             Watch w;                                       // RTC just reloaded
+            w.restLowWakes = 1;                            // or kept, from #70 (coldLowVolt)
             run(w, ESP_SLEEP_WAKEUP_UNDEFINED, r);
             bool low = v < REST_EMPTY_V;
+            if (w.afterResets != 1) { bad++; std::printf("  reset %s: batteryAfterReset() ran %d times\n", RN[r], w.afterResets); }
             const char *want; bool ok;
             if (f.rests && !usb) {
               want = "held quietly";                       // no paint, buzz, face, write
@@ -266,8 +273,8 @@ static void resets() {
     char t[80];
     setFlash(FC[3]); sUsb = 0; sVolts = 3.9f; sCold = 0; { Watch w; run(w, 0, r); }
     std::snprintf(t, sizeof t, "%s reset, rest kept, cell 3.90 V", RN[r]); show(t, n);
-    setFlash(FC[0]); sVolts = 3.3f; { Watch w; run(w, 0, r); }
-    std::snprintf(t, sizeof t, "%s reset, nothing kept, cell 3.30 V", RN[r]); show(t, n);
+    setFlash(FC[0]); sVolts = 3.29f; { Watch w; run(w, 0, r); }
+    std::snprintf(t, sizeof t, "%s reset, nothing kept, cell 3.29 V", RN[r]); show(t, n);
     setFlash(FC[0]); sVolts = 3.9f; { Watch w; run(w, 0, r); }
     std::snprintf(t, sizeof t, "%s reset, nothing kept, cell 3.90 V", RN[r]); show(t, n);
     setFlash(FC[3]); sUsb = 1; { Watch w; run(w, 0, r); }
@@ -281,9 +288,10 @@ static void wakes() {
   for (int cause : { ESP_SLEEP_WAKEUP_TIMER, ESP_SLEEP_WAKEUP_EXT0 }) {
     const char *cn = cause == ESP_SLEEP_WAKEUP_TIMER ? "minute wake" : "USB wake";
     for (uint8_t k : { RESTING_FLAT, RESTING_BROWNOUT }) {
-      for (float v : { 3.30f, 3.90f }) {
+      for (float v : { 3.29f, 3.90f }) {
         nv = Nvs(); nv.key = true; nv.v = k; sUsb = 0; sVolts = v; sCold = 0;
         Watch w; w.resting = k; run(w, cause, ESP_RST_DEEPSLEEP);
+        check(w.afterResets == 0, "a deep-sleep wake keeps the battery's RTC state (no batteryAfterReset)");
         std::snprintf(what, sizeof what, "%s, resting, cell %.2f V: held quietly, no partial", cn, v);
         check(n.sleeps == 1 && n.libFull + n.libPartial + n.sketchFull + n.sketchPartial == 0 &&
               n.buzzes == 0 && n.paints == 0 && n.carriesOn == 0 && n.writes == 0, what);
@@ -294,20 +302,30 @@ static void wakes() {
       check(w.resting == RESTING_NO && nv.v == 0 && n.writes == 1 && n.carriesOn == 1 &&
             n.sketchPartial == 1 && n.sleeps == 1, what);
     }
-    nv = Nvs(); sUsb = 0; sVolts = 3.30f; sCold = 0;
+    nv = Nvs(); sUsb = 0; sVolts = 3.29f; sCold = 0;
     { Watch w; run(w, cause, ESP_RST_DEEPSLEEP);
-      std::snprintf(what, sizeof what, "%s, no rest, cell 3.30 V: a new rest, one paint, no partial", cn);
+      std::snprintf(what, sizeof what, "%s, no rest, cell 3.29 V, the first low wake: the face, counted, no write", cn);
+      check(n.paints == 0 && n.writes == 0 && n.carriesOn == 1 && w.restLowWakes == 1 &&
+            w.lowTicks == 1, what);
+      run(w, cause, ESP_RST_DEEPSLEEP);
+      std::snprintf(what, sizeof what, "%s, no rest, cell 3.29 V, the second low wake: a new rest, one paint, no partial", cn);
       check(n.paints == 1 && n.sketchFull == 1 && n.sketchPartial == 0 && n.writes == 1 &&
             n.carriesOn == 0 && n.sleeps == 1 && n.buzzes == 0, what); }
+    nv = Nvs(); sVolts = 3.29f;
+    { Watch w; run(w, cause, ESP_RST_DEEPSLEEP);
+      sVolts = 3.30f; run(w, cause, ESP_RST_DEEPSLEEP);
+      sVolts = 3.29f; run(w, cause, ESP_RST_DEEPSLEEP);
+      std::snprintf(what, sizeof what, "%s: low, at the line, low: no rest (the line clears the count)", cn);
+      check(n.paints == 0 && n.carriesOn == 1 && w.restLowWakes == 1, what); }
     sVolts = 3.90f;
     { Watch w; run(w, cause, ESP_RST_DEEPSLEEP);
       std::snprintf(what, sizeof what, "control: %s, no rest, cell 3.90 V: the face as usual", cn);
       check(n.carriesOn == 1 && n.sketchPartial == 1 && n.writes == 0 && n.paints == 0, what); }
   }
-  // COLD on a running watch: the first low minute wake only counts
-  nv = Nvs(); sUsb = 0; sVolts = 3.30f; sCold = 1;
+  // COLD changes nothing now: the same two wakes (Dec 27)
+  nv = Nvs(); sUsb = 0; sVolts = 3.29f; sCold = 1;
   { Watch w; w.tempMode = TEMP_COLD; run(w, ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
-    check(n.carriesOn == 1 && n.paints == 0 && w.coldLowVolt == 1,
+    check(n.carriesOn == 1 && n.paints == 0 && w.restLowWakes == 1,
           "COLD, running watch, first low minute wake: carries on, counted");
     run(w, ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);
     check(n.paints == 1 && n.carriesOn == 0, "COLD, running watch, second low wake: rests"); }
@@ -329,12 +347,12 @@ static void failures() {
             "the next wake on USB tries once more and still holds"); }
   }
   // an entry write that fails: rests and paints anyway this run
-  nv = Nvs(); nv.setErr = ESP_ERR_NVS_NOT_ENOUGH_SPACE; sUsb = 0; sVolts = 3.30f;
+  nv = Nvs(); nv.setErr = ESP_ERR_NVS_NOT_ENOUGH_SPACE; sUsb = 0; sVolts = 3.29f;
   { Watch w; run(w, ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_POWERON);
     check(n.paints == 1 && n.writes == 1 && n.carriesOn == 0 && n.libFull == 0 && n.buzzes == 0 &&
           !nv.key, "a failed entry write: rests, paints once, nothing in flash"); }
   // half-failed writes (REMOVE_FAILED: reported failed, landed after all)
-  nv = Nvs(); nv.commitErr = ESP_ERR_NVS_REMOVE_FAILED; nv.landsOnFail = true; sVolts = 3.30f;
+  nv = Nvs(); nv.commitErr = ESP_ERR_NVS_REMOVE_FAILED; nv.landsOnFail = true; sVolts = 3.29f;
   { Watch w; run(w, ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_POWERON); }
   nv.commitErr = ESP_OK; nv.landsOnFail = false; sVolts = 3.90f;
   { Watch w; run(w, ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_POWERON);
@@ -350,7 +368,7 @@ static void failures() {
 
 static void interrupted() {
   // the first paint is cut short by a reset: flash was written before it
-  nv = Nvs(); sUsb = 0; sVolts = 3.30f; sCold = 0; sInterruptPaint = true;
+  nv = Nvs(); sUsb = 0; sVolts = 3.29f; sCold = 0; sInterruptPaint = true;
   { Watch w; bool slept = run(w, ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_POWERON);
     check(!slept && n.writes == 1 && nv.v == RESTING_FLAT,
           "interrupted first paint: flash already holds the rest"); }
@@ -363,8 +381,9 @@ static void interrupted() {
   }
   check(noisy == 0, "interrupted first paint: 10 resets after it, no repaint, buzz, face or write");
   // the same with the reset during a minute wake's paint
-  nv = Nvs(); sVolts = 3.30f; sInterruptPaint = true;
-  { Watch w; run(w, ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP); }
+  nv = Nvs(); sVolts = 3.29f;
+  { Watch w; run(w, ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP);     // the first low wake counts
+    sInterruptPaint = true; run(w, ESP_SLEEP_WAKEUP_TIMER, ESP_RST_DEEPSLEEP); }
   sInterruptPaint = false;
   { Watch w; run(w, ESP_SLEEP_WAKEUP_UNDEFINED, ESP_RST_BROWNOUT);
     check(is(n, 0, 0, 0, 0, 0), "a minute wake's paint cut short, then a brownout: held quietly"); }

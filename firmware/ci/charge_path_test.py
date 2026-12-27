@@ -1,15 +1,33 @@
 #!/usr/bin/env python3
-"""Host test for the watch's charge state and battery figure, run by build.sh.
+"""Host test for the V3's battery on the watch, run by build.sh.
 
-The sketch's own chargeState(), batteryVolts(), battVoltsTrue(), curvePct(),
-lastLoggedPct(), chgRate(), endRun(), timeSane(), batteryPct() and
-batteryPctShown() are extracted unchanged from BitcoinChronograph.ino and
-run against stubs: the USB-detect and CHG_STAT pins, the ADC (on the cable
-it reads the charger's rail, off it the cell), millis(), the RTC clock,
-Preferences and the hourly log in flash. The checks are what an honest
-figure is, so a sketch that claims full from the rail fails them: run
-against #42 (9524d7a) or main (f5dbed1) it reproduces OP's Dec 18 sequence,
-~10% -> 100% after 5 min with the pin HIGH -> 40% unplugged -> ~45%.
+The sketch's own chargeState(), median5(), batteryVolts(), cellVolts(),
+cellNow(), battLowNow(), lowEnds(), lowTick(), drawBattery(), restBattNow(),
+the battery profile's profileNow(), fetchFloorMin(), walletEveryMin() and
+staleAfter(), and JOE's battery word are extracted unchanged from
+BitcoinChronograph.ino and run against stubs: the USB-detect pin (GPIO21), a
+GPIO10 the firmware must never read (every read is counted), the ADC (on the
+cable it reads the charger's rail, off it the cell, saturating at the V3's
+top), the RTC clock, the panel's drawing calls and the fetch schedule's
+fields.
+
+What it holds (OP's choices, Dec 27; battery_gauge.h):
+  - the glyph is the cable's bolt (GPIO21 only) or the cell's 0-3 raw bars,
+    '!' at none, the outline alone with no reading; never both, and nothing
+    on the cable is a reading of the cell;
+  - one reading a minute, shared by every draw of that minute, taken from
+    the cell only (a cable seen at any point refuses the sample);
+  - LOW after 3 wakes below 3.40 V, over after 3 at 3.50 V or more, or at
+    once on USB; a wake drawn twice counts once; a reset decides it again
+    from its first reading;
+  - LOW runs the watch as Saver (fetch floor 60 min, wallet 2 h, stale at
+    65) without touching the saved profile, which is back after; LOW starts
+    no fetch; when it ends on a recovered cell, the fetch Saver planned is
+    kept, not pulled forward;
+  - JOE says USB on the cable, LOW when LOW, nothing otherwise;
+  - in the source: no GPIO10, no FULL, no percentage, no hours, no learned
+    rate or calibration, the retired RTC slots written and never read, the
+    dock by a held button only, and no charging card.
 
   charge_path_test.py <BitcoinChronograph.ino> <sketch dir> <work dir> [c++ [flags...]]
 
@@ -24,145 +42,115 @@ ino, sketch, work = (pathlib.Path(a) for a in sys.argv[1:4])
 cxx = sys.argv[4] if len(sys.argv) > 4 else "c++"
 extra = sys.argv[5:]
 src = ino.read_text()
+fails = 0
 
 
 def extract(sig):
-    p = src.index(sig)
+    p = src.find(sig)
+    if p < 0:
+        return None
+    line = src[p:src.index("\n", p)]
+    if line.count("{") == line.count("}"):        # a one-line body
+        return line
     q = src.index("\n  }\n", p) + len("\n  }")
     return src[p:q]
 
 
-names = ["  int chargeState() {", "  float batteryVolts() {", "  float battVoltsTrue() {",
-         "  float curvePct(float v) {", "  int lastLoggedPct() {", "  float chgRate() {",
-         "  void endRun(int endPct) {", "  bool timeSane(uint32_t t) {",
-         "  float batteryPct() {", "  int batteryPctShown() {"]
-if "  void cableOut() {" in src:          # the fix's one place that ends a plug-in
-    names.append("  void cableOut() {")
-if "  bool cellVolts(float &v) {" in src:   # a sample of the cell, or none
-    names.append("  bool cellVolts(float &v) {")
-for n in ("  static float median5(float *s) {", "  float trueVolts(float raw) {"):
-    if n in src:
-        names.append(n)
-if "  void cableGone() {" in src:            # every observed disconnect
-    names.append("  void cableGone() {")
-methods = "\n".join(extract(n) for n in names)
-# JOE's battery figure (the #42 stack's JOE face), the lines between its
-# glyph and its walker taken from drawJoeFace() unchanged
-if "  void drawJoeFace() {" in src:
-    _j = src.index("  void drawJoeFace() {")
-    _a = src.index("    drawBattery(16, 160);\n", _j) + len("    drawBattery(16, 160);\n")
-    _b = src.index("    drawWalker(80, 156);", _a)
-    methods = ("#define HAVE_JOE_BATT 1\n" + methods +
-               "\n  // JOE's battery figure, from drawJoeFace()\n  void joeBattery() {\n" + src[_a:_b] + "  }\n")
-# the dock's teardown, after its own debounced pin reads saw the cable go
-# (from its exit line to its end, unchanged)
-_d = src.index("  void dockedLoop() {")
-_t = src.index('    Serial.println(dockOffExit ? "[dock] exit (OFFLINE)" : "[dock] exit (usb removed)");', _d)
-_e = src.index("\n  }\n", _t) + len("\n  }")
-methods += "\n  void dockTeardown() {\n" + src[_t:_e] + "\n"
-if "  bool cellVolts(float &v) {" in src:
-    methods = "#define HAVE_CELLVOLTS 1\n" + methods
+names = ["  int chargeState() {", "  static float median5(float *s) {", "  float batteryVolts() {",
+         "  bool cellVolts(float &v) {", "  float cellNow(bool *fresh = nullptr) {",
+         "  bool battLowNow() {", "  void lowEnds(const char *why) {",
+         "  void lowTick(float v, bool fresh) {", "  void drawBattery(int x, int y, bool mark = true) {",
+         "  int16_t restBattNow() {", "  void batteryAfterReset() {", "  uint8_t profileNow() {",
+         "  uint8_t profileFor(uint8_t tail) {", "  bool lowFeeOk() {", "  bool lowTipOk() {", "  uint32_t fetchFloorMin() {",
+         "  uint32_t walletEveryMin() {", "  long staleAfter() {"]
+got = {n: extract(n) for n in names}
+missing = [n.strip() for n, b in got.items() if b is None]
+if missing:
+    for m in missing:
+        print("FAIL source: not found: " + m)
+    sys.exit(len(missing))
+methods = "\n".join(got[n] for n in names)
+# JOE's battery word, the lines between its glyph and its walker, unchanged
+_j = src.index("  void drawJoeFace() {")
+_a = src.index("    drawBattery(16, 160", _j)
+_b = src.index("    drawWalker(80, 156);", _a)
+methods += "\n  // JOE's battery word, from drawJoeFace()\n  void joeBattery() {\n" + src[_a:_b] + "  }\n"
+# the profile enum and the lowAfterReset member, as the sketch has them
+methods = ("  enum { BATT_LIVE = 0, BATT_BALANCED = 1, BATT_SAVER = 2 };\n" +
+           re.search(r"  enum \{ LT_FETCH = 1, LT_WALLET = 2, LT_FEE = 4, LT_TIP = 8 \};\n  static const uint8_t LT_SCHED = [^;]*;", src).group(0) + "\n" +
+           "  bool lowAfterReset = false, tipHeardRun = false, feeHeardRun = false;\n" + methods)
 
 pre = r'''
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <initializer_list>
 #include <string>
 #include <vector>
-#if __has_include("battery_latch.h")
-#include "battery_latch.h"
-#define HAVE_LATCH 1
-#endif
-#if __has_include("charge_state.h")
 #include "charge_state.h"
-#endif
+#include "battery_gauge.h"
 #define USB_DET_PIN 21
 #define CHG_STAT_PIN 10
-#define M_JOE 11
 #define INPUT 0
 #define INPUT_PULLUP 1
-#define LOW 0
-#define HIGH 1
-#define VLOG_N 72
-#define VLOG_CHG 0xFF
-#define CHG_RATE_DEFAULT 3.00f
-#define CHG_RATE_MAX 5.00f
-#define USB_SETTLE_MIN 3
-#define CHG_EST_CAP 95
+#define STALE_AFTER_MIN 20
+#define WALLET_EVERY_MIN 30
 // the world
-static bool usbIn = false;           // the cable
-static bool statLow = false;         // the charge IC's status pin
+static bool usbIn = false;           // the cable (GPIO21)
+static bool statLow = false;         // GPIO10: anything at all; never to be read
+static int statReads = 0;            // every read of GPIO10
 static float cellV = 3.70f;          // what the cell reads off the cable, raw
 static float railV = 3.92f;          // what the ADC reads on the cable, raw
-// the cable moving during a reading: after ADC read number flipAt (counted
-// from when flipAt is set), the cable goes in or out (Bitcoin's 15ac37e case)
-static int flipAt = -1, flipAt2 = -1, adcReads = 0;
-static int flipBeforeAt = -1, railReads = 0;   // a flip just before read N; reads taken on the rail
-static unsigned long nowMs = 0;      // millis() since this boot
+static const float ADC_TOP = 3.92f;  // the V3's ADC saturates here (raw)
+static int flipAt = -1, flipAt2 = -1, adcReads = 0, railReads = 0;
+static int pinFlipAt = -1, pinFlipAt2 = -1, usbPinReads = 0;
 static uint32_t nowS = 1797580800;   // the RTC, unix seconds
-unsigned long millis() { return nowMs; }
 void delay(unsigned long) {}
-void delayMicroseconds(unsigned) {}
 void pinMode(int, int) {}
-static int pinFlipAt = -1, pinFlipAt2 = -1, pinFlipAt3 = -1, pinFlipAt4 = -1, usbPinReads = 0;
 int digitalRead(int pin) {
   if (pin == USB_DET_PIN) {
     ++usbPinReads;
-    if (usbPinReads == pinFlipAt || usbPinReads == pinFlipAt2 ||
-        usbPinReads == pinFlipAt3 || usbPinReads == pinFlipAt4) usbIn = !usbIn;
+    if (usbPinReads == pinFlipAt || usbPinReads == pinFlipAt2) usbIn = !usbIn;
     return usbIn ? 1 : 0;
   }
-  if (pin == CHG_STAT_PIN) return statLow ? LOW : HIGH;
-  return HIGH;
+  if (pin == CHG_STAT_PIN) { ++statReads; return statLow ? 0 : 1; }
+  return 1;
 }
 struct SerialT { int printf(const char*, ...) { return 0; } void println(const char*) {} } Serial;
-#define WIFI_OFF 0
-struct WiFiT { void mode(int) {} } WiFi;
-void btStop() {}
-// the panel's text, as JOE's battery figure prints it: every string, in order
+// the panel: JOE's text, and the glyph at (10, 3)
 struct DisplayT {
-  std::vector<std::string> printed; int x = 0, y = 0;
-  void setCursor(int cx, int cy) { x = cx; y = cy; }
+  std::vector<std::string> printed;
+  int bars = 0, boltLines = 0, bang = 0, outline = 0, other = 0;
+  void glyphReset() { bars = 0; boltLines = 0; bang = 0; outline = 0; other = 0; }
+  void setCursor(int, int) {}
   void print(const char *t) { printed.push_back(t); }
-  void printf(const char *f, ...) {
-    char b[64]; va_list ap; va_start(ap, f); vsnprintf(b, sizeof b, f, ap); va_end(ap);
-    printed.push_back(b);
+  void drawRect(int, int, int, int, int) { outline++; }
+  void fillRect(int fx, int fy, int fw, int fh, int) {
+    if (fy == 5 && fw == 3 && fh == 4 && (fx == 12 || fx == 16 || fx == 20)) bars++;
+    else if (!(fx == 24 && fy == 5 && fw == 2 && fh == 4)) other++;   // not the nub
   }
+  int joeBang = 0;                                     // the '!' beside JOE's glyph (16, 160)
+  void drawFastVLine(int vx, int vy, int, int) { if (vy == 160) { if (vx == 35) joeBang++; return; }
+    if (vx >= 15 && vx <= 19) boltLines++; else if (vx == 29) bang++; else other++; }
+  void drawPixel(int px, int py, int) { if (py == 167) { if (px == 35) joeBang++; return; }
+    if (px == 29) bang++; else if (px != 15) other++; }
 } display;
-static int dispMode = 0;
-static float learnedRate = -1;
-struct Preferences {
-  bool begin(const char*, bool) { return true; } void end() {}
-  float getFloat(const char*, float d) { return d; }
-  void putFloat(const char *k, float v) { if (!strcmp(k, "chgRate")) learnedRate = v; }
-};
-// RTC state: a power-on (reset() puts it back)
-static uint8_t vlog[VLOG_N]; static uint8_t vlogIdx;
-static bool chgSeenOn; static uint32_t usbSeenWake;
+// RTC memory
+static bool battLow; static uint8_t lowDownWakes, lowUpWakes;
+static float battRaw; static uint32_t battMin;
+static uint8_t restLowWakes; static int16_t restBattShown; static uint8_t lowTail;
 static float minVoltSeen; static uint32_t minVoltWake; static uint8_t minVoltFlags;
-static uint32_t runStartT; static int8_t runStartPct; static uint8_t runProf;
-static int8_t chgFromPct; static uint32_t chgFromT; static bool chgLearned;
-static int8_t shownBattPct;
-#ifdef HAVE_LATCH
-static BattWin battWin;
-#endif
-static float runH[3] = {42, 48, 54}; static uint8_t battProfile = 0;
-static float battFullV = 3.92f;
-static uint32_t wakeMin;
-static bool travelActive = false;
+static uint32_t wakeMin, lastFetchMin, nextTryWake;
+static bool travelActive, forceFetch, fetchPending;
+static uint8_t battProfile;
 struct W {
   bool inDocked = false;
-  bool dockOffExit = false;        // OFFLINE's dock exit (offline_dock_test): never here, the cable goes
-  uint32_t dockPriceMin = 0;        // the sketch's member: the dock's light price stamp
-  bool battEstimated = false;
-  float chgRateCache = -1.0f;
+  int fg() { return 1; }
   uint32_t rtcNow() { return nowS; }
   float rawVolts() {
     ++adcReads;
-    if (adcReads == flipBeforeAt) { usbIn = !usbIn; flipBeforeAt = -1; }   // this read is the new state's
-    float v = usbIn ? railV : cellV;
+    float v = usbIn ? railV : (cellV > ADC_TOP ? ADC_TOP : cellV);   // the V3's ADC saturates
     if (usbIn) railReads++;
     if (adcReads == flipAt) { usbIn = !usbIn; flipAt = -1; }
     if (adcReads == flipAt2) { usbIn = !usbIn; flipAt2 = -1; }
@@ -177,514 +165,296 @@ static void check(bool ok, const char *what) {
   checks++; if (!ok) { fails++; std::printf("FAIL %s\n", what); }
 }
 static W w;
-static void reset(float bfv) {
-  memset(vlog, 0, sizeof vlog); vlogIdx = 0;
-  chgSeenOn = false; usbSeenWake = 0;
+static void reset() {
+  battLow = false; lowDownWakes = 0; lowUpWakes = 0; battRaw = -1; battMin = 0; lowTail = 0;
   minVoltSeen = 9.9f; minVoltWake = 0; minVoltFlags = 0;
-  runStartT = 0; runStartPct = -1; runProf = 0;
-  chgFromPct = -1; chgFromT = 0; chgLearned = false; shownBattPct = -1;
-#ifdef HAVE_LATCH
-  memset(&battWin, 0, sizeof battWin);
-#endif
-  battFullV = bfv; wakeMin = 0; nowMs = 0; learnedRate = -1;
-  usbIn = false; statLow = false; flipAt = -1; flipAt2 = -1; adcReads = 0;
-  flipBeforeAt = -1; railReads = 0;
-  pinFlipAt = -1; pinFlipAt2 = -1; pinFlipAt3 = -1; pinFlipAt4 = -1; usbPinReads = 0;
+  wakeMin = 1000; lastFetchMin = 1000; nextTryWake = 0;
+  travelActive = false; forceFetch = false; fetchPending = false; battProfile = 0;
+  usbIn = false; statLow = false; cellV = 3.70f; flipAt = flipAt2 = -1; adcReads = 0; railReads = 0;
+  pinFlipAt = pinFlipAt2 = -1; usbPinReads = 0;
   w = W();
 }
-// one wake: what the face would draw (the glyph and the number both read here)
-struct Seen { int cs; int pct; bool est; const char *about; const char *tag; };
-#ifdef CHARGE_ABOUT_MAX
-static const char *aboutLine(int cs) { return cs == 0 ? "Pwr  bat" : chargeAboutLine(cs, chgSeenOn); }
-static const char *tagOf(int cs) { return cs == 0 ? "" : chargeTag(cs); }
-#else                                   // before the fix: the raw pin, and CHG on any cable
-static const char *aboutLine(int cs) { return cs == 0 ? "Pwr  bat" : (statLow ? "USB  CHARGING" : "USB  IDLE"); }
-static const char *tagOf(int cs) { return cs == 0 ? "" : "CHG"; }
-#endif
-static Seen wake() {
-  Seen s; s.pct = w.batteryPctShown(); s.est = w.battEstimated; s.cs = w.chargeState();
-  s.about = aboutLine(s.cs); s.tag = tagOf(s.cs); return s;
-}
-static void minutes(int m) { for (int i = 0; i < m; i++) { nowMs += 60000; nowS += 60; wakeMin++; } }
-static const char *nm(int cs) { return cs == 0 ? "cell" : cs == 1 ? "charging" : cs == 2 ? "FULL" : "unknown"; }
-
-// Dec 18 on OP's watch: the pin never goes LOW
-static void opSequence(float bfv) {
-  char what[160];
-  reset(bfv);
-  vlog[0] = (uint8_t)(3.375f * 50.0f + 0.5f); vlogIdx = 1;   // the boot loop's last sample
-  usbIn = true;
-  Seen a = wake();
-  minutes(5);
-  Seen b = wake();
-  cellV = 3.75f; usbIn = false; minutes(0);
-  Seen c = wake();
-  usbIn = true;
-  Seen d = wake();
-  minutes(2);
-  Seen e = wake();
-  std::printf("  [battFullV %.2f] plug-in %s %s%d%% | 5 min %s %s%d%% | unplugged %d%% | 2 min back %s %s%d%%\n",
-              bfv, nm(a.cs), a.est ? "~" : "", a.pct, nm(b.cs), b.est ? "~" : "", b.pct, c.pct,
-              nm(e.cs), e.est ? "~" : "", e.pct);
-  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): 5 min on the cable with the pin HIGH is not 100%%", bfv);
-  check(!(b.pct == 100 && !b.est), what);
-  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): never FULL without the IC seen charging", bfv);
-  check(a.cs != 2 && b.cs != 2 && d.cs != 2 && e.cs != 2, what);
-  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): never 'charging' either: the pin never said so", bfv);
-  check(a.cs != 1 && b.cs != 1 && d.cs != 1 && e.cs != 1, what);
-  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): every figure on the cable is a marked estimate, at most 95", bfv);
-  check(a.est && b.est && d.est && e.est && b.pct <= 95 && e.pct <= 95, what);
-  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): unplugged, the cell is measured, not carried over", bfv);
-  check(c.cs == 0 && !c.est && c.pct >= 0, what);
-  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): About says USB  FULL UNKNOWN throughout (%s / %s)", bfv, b.about, e.about);
-  check(!strcmp(a.about, "USB  FULL UNKNOWN") && !strcmp(b.about, "USB  FULL UNKNOWN") &&
-        !strcmp(e.about, "USB  FULL UNKNOWN"), what);
-  snprintf(what, sizeof what, "OP's sequence (battFullV %.2f): the corner tag is USB, never CHG (%s)", bfv, b.tag);
-  check(!strcmp(a.tag, "USB") && !strcmp(b.tag, "USB") && !strcmp(e.tag, "USB"), what);
+// one wake: its first draw (the rest check's reading, then LOW), as drawFaceBody does
+static void wakeTick() { bool f = false; float v = w.cellNow(&f); w.lowTick(v, f); }
+static void nextMinute(int m = 1) { nowS += 60 * m; wakeMin += m; }
+struct Glyph { int bars, bolt, bang, outline, other; };
+static Glyph glyph() {
+  display.glyphReset(); w.drawBattery(10, 3);
+  return { display.bars, display.boltLines, display.bang, display.outline, display.other };
 }
 
-// the same unit left on the cable for ten hours
-static void longCharge(float bfv) {
+static void bars() {
   char what[160];
-  reset(bfv);
-  cellV = 3.70f;
-  Seen s0 = wake();                       // on the cell first: a measured start
-  (void)s0;
-  usbIn = true;
-  int full = 0, charging = 0, over = 0, unmarked = 0, dockOpens = 0;
-  for (int m = 0; m < 600; m++) {
-    Seen s = wake();
-    if (s.cs == 2) { full++; dockOpens++; }
-    if (s.cs == 1) charging++;
-    if (s.pct > 95) over++;
-    if (!s.est) unmarked++;
-    minutes(1);
+  struct { float v; int want; } B[] = { { 4.20f, 3 }, { 3.92f, 3 }, { 3.85f, 3 }, { 3.849f, 2 },
+                                        { 3.60f, 2 }, { 3.599f, 1 }, { 3.40f, 1 }, { 3.399f, 0 },
+                                        { 3.10f, 0 } };
+  for (auto &b : B) {
+    reset(); nextMinute(); cellV = b.v;
+    Glyph g = glyph();
+    snprintf(what, sizeof what, "glyph: the cell at %.3f V raw: %d bars (got %d), no bolt, '!' only at none",
+             b.v, b.want, g.bars);
+    check(g.bars == b.want && g.bolt == 0 && (g.bang > 0) == (b.want == 0) && g.outline == 1 && g.other == 0, what);
   }
-  snprintf(what, sizeof what, "10 h on the cable, pin HIGH (battFullV %.2f): FULL %d times, the dock gate opened %d times (want 0, 0)",
-           bfv, full, dockOpens);
-  check(full == 0 && dockOpens == 0, what);
-  snprintf(what, sizeof what, "10 h on the cable, pin HIGH (battFullV %.2f): 'charging' %d, over 95%% %d, unmarked %d (want 0, 0, 0)",
-           bfv, charging, over, unmarked);
-  check(charging == 0 && over == 0 && unmarked == 0, what);
-  check(learnedRate < 0, "10 h, pin HIGH: no charge rate learned from a charge never seen");
-}
-
-// a working charger: LOW while it charges, then it terminates
-static void genuine(float bfv) {
-  char what[160];
-  reset(bfv);
-  cellV = 3.80f;
-  Seen s0 = wake();                       // measured on the cell
-  usbIn = true; statLow = false;
-  Seen p = wake();                        // the plug-in wake, before the IC starts
-  statLow = true; minutes(1);
-  Seen c1 = wake();
-  bool estOk = true, chg = true;
-  for (int m = 0; m < 40; m++) {
-    minutes(1); Seen s = wake();
-    if (s.cs != 1) chg = false;
-    if (!s.est || s.pct > 95) estOk = false;
-  }
-  statLow = false; minutes(1);
-  Seen f = wake();
-  std::printf("  [battFullV %.2f] working charger: from %d%%, plug-in %s, LOW %s ~%d%%, after 40 min %s %d%%%s, rate %.2f %%/min\n",
-              bfv, s0.pct, nm(p.cs), nm(c1.cs), c1.pct, nm(f.cs), f.pct, f.est ? " (est)" : "", learnedRate);
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): the plug-in wake before the IC starts claims nothing", bfv);
-  check(p.cs != 2 && p.cs != 1, what);
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): CHARGING while the pin is LOW, a marked estimate up to 95", bfv);
-  check(c1.cs == 1 && chg && estOk, what);
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): LOW then HIGH is FULL and 100%%, measured by the IC", bfv);
-  check(f.cs == 2 && f.pct == 100 && !f.est, what);
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): About goes FULL UNKNOWN, CHARGING, FULL; the tag USB, CHG, USB", bfv);
-  check(!strcmp(p.about, "USB  FULL UNKNOWN") && !strcmp(c1.about, "USB  CHARGING") && !strcmp(f.about, "USB  FULL") &&
-        !strcmp(p.tag, "USB") && !strcmp(c1.tag, "CHG") && !strcmp(f.tag, "USB"), what);
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): the charge rate is learned from it", bfv);
-  check(learnedRate > 0.2f && learnedRate <= 5.0f, what);
-  // after full, the IC tops the cell up: still full (chgLearned)
-  statLow = true; minutes(1);
-  Seen t = wake();
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): a top-up after full stays 100 (chgLearned)", bfv);
-  check(t.cs == 1 && t.pct == 100 && chgLearned, what);
-  statLow = false; minutes(1);
-  // unplugged after full: the cell is measured afresh
-  cellV = 3.90f; usbIn = false;
-  Seen u = wake();
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): unplugged after full, the cell is measured", bfv);
-  check(u.cs == 0 && !u.est, what);
-  // replugged at the top: the IC stays silent (above its recharge threshold)
-  usbIn = true; statLow = false;
-  bool noFull = true, marked = true;
-  for (int m = 0; m < 30; m++) { Seen s = wake(); if (s.cs == 2) noFull = false; if (!s.est) marked = false; minutes(1); }
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): replugged with the IC silent, no FULL from the last charge", bfv);
-  check(noFull && !chgSeenOn, what);
-  snprintf(what, sizeof what, "working charger (battFullV %.2f): and its figure is a marked estimate", bfv);
-  check(marked, what);
-}
-
-// A's review of 3268c8d: the cable comes out and goes back in with nothing
-// drawn between, only a chargeState() call seeing it out. The plug-in must
-// end anyway.
-static void noRenderReplug(float bfv) {
-  char what[160];
-  reset(bfv);
-  cellV = 3.80f;
-  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;   // the hourly log's last sample on the cell
-  wake();
-  usbIn = true; statLow = true;
-  wake();
-  minutes(12); wake();
-  statLow = false; minutes(1);
-  Seen full = wake();
-  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): setup, a real FULL learned", bfv);
-  check(full.cs == 2 && full.pct == 100 && chgLearned, what);
-  usbIn = false;
-  int off = w.chargeState();             // seen out, nothing drawn
-  usbIn = true; statLow = false;         // back in before any draw, the IC silent
-  Seen again = wake();
-  std::printf("  [battFullV %.2f] no-render replug (A): off cs=%d, replug %s %s%d%%, learned=%d\n",
-              bfv, off, nm(again.cs), again.est ? "~" : "", again.pct, chgLearned);
-  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): the silent IC does not inherit 100%%", bfv);
-  check(!(again.pct == 100 && !again.est), what);
-  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): the figure stays a marked estimate, at most 95", bfv);
-  check(again.est && again.pct <= 95 && !chgLearned, what);
-  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): a new plug-in, timed from the replug", bfv);
-  check(chgFromT == nowS, what);
-  snprintf(what, sizeof what, "no-render replug (battFullV %.2f): its start is the last reading on the cell, the hourly log's", bfv);
-  check(chgFromPct == w.lastLoggedPct(), what);
-
-  // and with nothing on the cell to go on (an empty log): unknown, --%
-  reset(bfv);
-  cellV = 3.80f; wake();
-  usbIn = true; statLow = true; wake(); minutes(12); wake();
-  statLow = false; minutes(1); wake();
-  usbIn = false; w.chargeState();
-  usbIn = true;
-  Seen none = wake();
-  snprintf(what, sizeof what, "no-render replug, empty log (battFullV %.2f): --%%, not the last plug-in's 100%% (%d%%)", bfv, none.pct);
-  check(none.pct == -1 && none.cs == 3, what);
-
-  // the same with OP's silent unit, two hours in: the estimate restarts
-  reset(bfv);
-  cellV = 3.70f;
-  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;
-  wake();
-  usbIn = true;
-  wake(); minutes(120);
-  Seen late = wake();
-  usbIn = false; w.chargeState();        // out, nothing drawn
-  usbIn = true;
-  Seen back = wake();
-  snprintf(what, sizeof what, "no-render replug, silent unit (battFullV %.2f): the estimate restarts (%d%% -> %d%%)",
-           bfv, late.pct, back.pct);
-  check(back.est && back.pct <= late.pct && chgFromT == nowS, what);
-
-  // out with nothing drawn, then the first draw on the cell: measured afresh
-  reset(bfv);
-  cellV = 3.70f; wake();
-  usbIn = true; wake(); minutes(60);
-  Seen onUsb = wake();
-  usbIn = false; w.chargeState();        // seen out
-  cellV = 3.75f; minutes(1);
-  Seen cell = wake();
-  snprintf(what, sizeof what, "no-render unplug (battFullV %.2f): the first figure on the cell is measured (%d%%, was ~%d%%)",
-           bfv, cell.pct, onUsb.pct);
-  check(cell.cs == 0 && !cell.est && runStartT != 0 && runStartPct == cell.pct, what);
-}
-
-// LOW at the plug-in, HIGH a minute later: a stop not yet confirmed
-static void unsettledStop(float bfv) {
-  char what[160];
-  reset(bfv);
-  cellV = 3.95f; wake();
-  usbIn = true; statLow = true;
-  Seen c = wake();
-  statLow = false; minutes(1);
-  Seen u = wake();
-  minutes(3);
-  Seen f = wake();
-  std::printf("  [battFullV %.2f] unsettled stop: %s -> %s -> %s\n", bfv, c.about, u.about, f.about);
-  snprintf(what, sizeof what, "unsettled stop (battFullV %.2f): CHECKING, tag USB, not FULL, not charging", bfv);
-  check(u.cs == 3 && !strcmp(u.about, "USB  CHECKING") && !strcmp(u.tag, "USB") && u.est, what);
-  snprintf(what, sizeof what, "unsettled stop (battFullV %.2f): then FULL once the cable has settled", bfv);
-  check(f.cs == 2 && !strcmp(f.about, "USB  FULL") && f.pct == 100, what);
-}
-
-// Plugged in at 100%: the estimate is still capped (Bitcoin's 15ac37e case,
-// where the start raised it back past the cap)
-static void fromFull(float bfv) {
-  char what[160];
-  for (int ic = 0; ic < 2; ic++) {
-    reset(bfv);
-    cellV = bfv + 0.02f;                        // a full cell, measured
-    Seen c = wake();
-    usbIn = true; statLow = ic == 1;
-    Seen a = wake();
-    minutes(30);
-    Seen b = wake();
-    std::printf("  [battFullV %.2f] from %d%% on the cell, %s: %s%d%% then %s%d%%\n", bfv, c.pct,
-                ic ? "charging" : "silent IC", a.est ? "~" : "", a.pct, b.est ? "~" : "", b.pct);
-    snprintf(what, sizeof what, "from full (battFullV %.2f, %s): measured 100%% on the cell", bfv, ic ? "charging" : "silent IC");
-    check(c.cs == 0 && c.pct == 100 && !c.est, what);
-    snprintf(what, sizeof what, "from full (battFullV %.2f, %s): on the cable it is ~95 at most, never ~100", bfv, ic ? "charging" : "silent IC");
-    check(a.est && b.est && a.pct <= 95 && b.pct <= 95 && a.pct >= 0, what);
-  }
-}
-
-// The cable going out, or in, at every point of a reading: a rail sample is
-// never published as the cell's figure
-static void cableMidReading(float bfv) {
-  char what[200];
-  reset(bfv); cellV = 3.62f;                    // the cell, measured clean
-  int cellPct = wake().pct;
-  int badOut = 0, badIn = 0, blanks = 0, firstBad = -1;
-  for (int k = 1; k <= 24; k++) {
-    // out: a silent IC for an hour, then the cable leaves after read k
-    reset(bfv); cellV = 3.62f;
-    vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;
-    wake();
-    usbIn = true; minutes(60); wake();
-    adcReads = 0; flipAt = k;
-    Seen o = wake();
-    if (o.cs == 0 && !o.est && o.pct >= 0 && o.pct != cellPct) { badOut++; if (firstBad < 0) firstBad = k; }
-    if (o.pct < 0) blanks++;
-    // in: on the cell, then the cable arrives after read k
-    reset(bfv); cellV = 3.62f;
-    wake();
-    adcReads = 0; flipAt = k;
-    Seen i = wake();
-    if ((i.cs == 0 && !i.est && i.pct >= 0 && i.pct != cellPct) || (i.cs != 0 && !i.est && i.pct >= 0)) badIn++;
-  }
-  std::printf("  [battFullV %.2f] cable moving mid-reading, 24 points each way: cell %d%%, %d out / %d in wrong, %d blank\n",
-              bfv, cellPct, badOut, badIn, blanks);
-  snprintf(what, sizeof what, "cable out mid-reading (battFullV %.2f): never the rail as the cell's figure (%d wrong, first at read %d)",
-           bfv, badOut, firstBad);
-  check(badOut == 0, what);
-  snprintf(what, sizeof what, "cable in mid-reading (battFullV %.2f): never a plain rail figure (%d wrong)", bfv, badIn);
-  check(badIn == 0, what);
-  snprintf(what, sizeof what, "cable moving once mid-reading (battFullV %.2f): the retry still gives a figure (%d blank)", bfv, blanks);
-  check(blanks == 0, what);
-  // the cable out at the Nth read of the detect pin, from an hour on a silent
-  // IC (Bitcoin's 15ac37e model, indexed by pin reads): a plain figure is the
-  // cell's, and the wake after is the cell's measured figure
-  { int bad = 0, staleNext = 0;
-    for (int k = 1; k <= 16; k++) {
-      reset(bfv); cellV = 3.62f;
-      vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;
-      wake(); usbIn = true; minutes(60); wake();
-      usbPinReads = 0; pinFlipAt = k;
-      Seen o = wake();
-      pinFlipAt = -1; usbIn = false;             // out by now, whichever read saw it
-      Seen n = wake();
-      if (o.pct >= 0 && !o.est && o.pct != cellPct) bad++;
-      if (!(n.cs == 0 && !n.est && n.pct == cellPct)) staleNext++;
+  // the cable: the bolt, whatever the cell or GPIO10, and no bars
+  for (float v : { 3.10f, 3.92f })
+    for (int s = 0; s <= 1; s++) {
+      reset(); nextMinute(); cellV = v; usbIn = true; statLow = s;
+      Glyph g = glyph();
+      snprintf(what, sizeof what, "glyph: on the cable (cell %.2f V, GPIO10 %s): the bolt, no bars, no '!'",
+               v, s ? "LOW" : "HIGH");
+      check(g.bolt > 0 && g.bars == 0 && g.bang == 0, what);
     }
-    snprintf(what, sizeof what, "cable out at each pin read (battFullV %.2f): no rail figure (%d), the next wake measured (%d not)",
-             bfv, bad, staleNext);
-    check(bad == 0 && staleNext == 0, what); }
-  // a pulse during the first try and another during the retry, the cable out
-  // at the end: no figure this time, then the cell's own once it holds still
-  // (pin reads: 1 the state, 2-7 the first try's checks; pulses at 2-3, 4-5)
-  reset(bfv); cellV = 3.62f;
-  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;   // an estimate would have a start
-  wake();
-  usbPinReads = 0; pinFlipAt = 2; pinFlipAt2 = 3; pinFlipAt3 = 4; pinFlipAt4 = 5;
-  Seen t = wake();
-  pinFlipAt = pinFlipAt2 = pinFlipAt3 = pinFlipAt4 = -1;
-  Seen n = wake();
-  std::printf("  [battFullV %.2f] a pulse in each try: %s%d%%, then %s%d%%\n", bfv,
-              t.est ? "~" : "", t.pct, n.est ? "~" : "", n.pct);
-  snprintf(what, sizeof what, "pulse in each try (battFullV %.2f): no figure this time (%d%%), then the cell's measured", bfv, t.pct);
-  check(t.pct == -1 && !t.est && n.cs == 0 && !n.est && n.pct == cellPct, what);
-  // CELL -> USB -> CELL inside one reading, both ends on the cell (Bitcoin's
-  // review of 3a2a53c): every pair of ADC reads, and every pair of reads of
-  // the detect pin. Never a plain figure but the cell's.
-  int pulseWrong = 0, pulseFirstA = -1, pulseFirstB = -1, pulses = 0;
-  for (int mode = 0; mode < 2; mode++)
-    for (int a = 1; a <= 16; a++)
-      for (int b = a + 1; b <= 17; b++) {
-        reset(bfv); cellV = 3.62f;
-        wake();
-        if (mode == 0) { adcReads = 0; flipAt = a; flipAt2 = b; }
-        else           { usbPinReads = 0; pinFlipAt = a; pinFlipAt2 = b; }
-        Seen q = wake();
-        flipAt = flipAt2 = pinFlipAt = pinFlipAt2 = -1; usbIn = false;
-        pulses++;
-        if (q.pct >= 0 && !q.est && q.pct != cellPct) {
-          pulseWrong++; if (pulseFirstA < 0) { pulseFirstA = a; pulseFirstB = b; }
-        }
-      }
-  std::printf("  [battFullV %.2f] cable in and out inside one reading: %d pulses, %d wrong\n", bfv, pulses, pulseWrong);
-  snprintf(what, sizeof what, "pulse mid-reading (battFullV %.2f): never a rail figure as the cell's (%d wrong, first %d-%d)",
-           bfv, pulseWrong, pulseFirstA, pulseFirstB);
-  check(pulseWrong == 0, what);
-  // a cable in and out at each point: the cell's figure or none, never more
-  // than two tries (the pin is read a bounded number of times)
-  { int ok = 0, maxReads = 0;
-    for (int a = 1; a <= 40; a += 2) {
-      reset(bfv); cellV = 3.62f; wake();
-      usbPinReads = 0; pinFlipAt = a; pinFlipAt2 = a + 1;
-      w.batteryPctShown();
-      int reads = usbPinReads;
-      Seen q = wake();
-      pinFlipAt = pinFlipAt2 = -1; usbIn = false;
-      if (reads > maxReads) maxReads = reads;
-      if (q.pct == -1 || q.pct == cellPct) ok++;
-    }
-    snprintf(what, sizeof what, "pulse mid-reading (battFullV %.2f): the cell's figure or none at every point, %d pin reads at most",
-             bfv, maxReads);
-    check(ok == 20 && maxReads <= 14, what); }
-#ifdef HAVE_CELLVOLTS
-  // cellVolts() itself under every pulse: the cell's median, or none
-  { int bad = 0;
-    for (int mode = 0; mode < 3; mode++)
-      for (int a = 1; a <= 7; a++)
-        for (int b = a + 1; b <= 8; b++) {
-          reset(bfv); cellV = 3.62f;
-          if (mode == 0)      { adcReads = 0; flipAt = a; flipAt2 = b; }
-          else if (mode == 1) { usbPinReads = 0; pinFlipAt = a; pinFlipAt2 = b; }
-          else                { adcReads = 0; flipBeforeAt = a; flipAt = b > a ? b : a; }
-          railReads = 0;
-          float v = 0; bool okv = w.cellVolts(v);
-          flipAt = flipAt2 = pinFlipAt = pinFlipAt2 = flipBeforeAt = -1; usbIn = false;
-          // the cell's median, and no read of the rail anywhere inside it
-          if (okv && (v != cellV || railReads > 0)) bad++;
-        }
-    snprintf(what, sizeof what, "pulse (battFullV %.2f): cellVolts() never returns a rail median (%d wrong)", bfv, bad);
-    check(bad == 0, what); }
-#endif
-#ifdef HAVE_CELLVOLTS
-  // the hourly log's sample: the cell's, or none
-  int wrong = 0;
-  for (int k = 1; k <= 6; k++)
+  // off the cable with GPIO10 LOW: still bars, never the bolt
+  reset(); nextMinute(); statLow = true; cellV = 3.70f;
+  { Glyph g = glyph(); check(g.bolt == 0 && g.bars == 2, "glyph: off the cable, GPIO10 LOW: bars, no bolt"); }
+  // in and out: it follows the cable wake by wake
+  reset(); nextMinute(); cellV = 3.70f;
+  Glyph a = glyph(); usbIn = true; Glyph b = glyph(); usbIn = false; nextMinute(); Glyph c = glyph();
+  check(a.bars == 2 && a.bolt == 0 && b.bolt > 0 && b.bars == 0 && c.bars == 2 && c.bolt == 0,
+        "glyph: the cable in and out: bars, bolt, bars");
+  // no reading at all this time (the cable pulsed through both tries): the outline only
+  reset(); nextMinute(); cellV = 3.70f;
+  usbPinReads = 0; pinFlipAt = 3; pinFlipAt2 = 4;           // in and out during the first try
+  { float v = w.cellNow(); (void)v; }
+  pinFlipAt = pinFlipAt2 = -1;
+  check(statReads == 0, "GPIO10 never read by the glyph");
+}
+
+static void oneReading() {
+  reset(); nextMinute(); cellV = 3.70f;
+  bool f1 = false, f2 = true, f3 = true;
+  adcReads = 0;
+  float v1 = w.cellNow(&f1);
+  cellV = 3.30f;                                   // the cell moves within the minute
+  float v2 = w.cellNow(&f2);
+  glyph(); glyph();
+  float v3 = w.cellNow(&f3);
+  check(f1 && !f2 && !f3 && v1 == 3.70f && v2 == 3.70f && v3 == 3.70f && adcReads == 5,
+        "one reading a minute: the first draw takes it (5 reads), every later draw that minute shares it");
+  nextMinute();
+  bool f4 = false; float v4 = w.cellNow(&f4);
+  check(f4 && v4 == 3.30f, "the next minute: a fresh reading");
+  // on the cable: none, and no ADC read at all
+  usbIn = true; nextMinute(); adcReads = 0; railReads = 0;
+  bool f5 = true; float v5 = w.cellNow(&f5);
+  check(v5 < 0 && !f5 && adcReads == 0, "on the cable: no reading of the cell, no ADC read");
+  // the cable moving during the sample: never a rail figure
+  int bad = 0, blanks = 0;
+  for (int k = 1; k <= 10; k++)
     for (int dir = 0; dir < 2; dir++) {
-      reset(bfv); cellV = 3.62f; usbIn = dir == 1;
-      adcReads = 0; flipAt = k;
-      float v = 0; bool ok = w.cellVolts(v);
-      if (ok && v != cellV) wrong++;
-      if (dir == 1 && ok) wrong++;              // it started on the cable
+      reset(); nextMinute(); cellV = 3.62f; usbIn = dir == 1;
+      adcReads = 0; railReads = 0; flipAt = k;
+      float v = w.cellNow();
+      flipAt = -1;
+      if (v > 0 && (v != 3.62f || railReads > 0)) bad++;
+      if (v < 0) blanks++;
     }
-  snprintf(what, sizeof what, "hourly log (battFullV %.2f): cellVolts() is the cell's, or none (%d wrong)", bfv, wrong);
-  check(wrong == 0, what);
-#else
-  snprintf(what, sizeof what, "hourly log (battFullV %.2f): no cellVolts(): the state is read before the sample only", bfv);
-  check(false, what);
-#endif
+  char what[120];
+  snprintf(what, sizeof what, "the cable moving mid-sample: never a rail figure (%d wrong, %d blank of 20)", bad, blanks);
+  check(bad == 0, what);
+  // a pulse on the detect pin inside the sample: refused, then retried
+  int pulseBad = 0;
+  for (int a = 1; a <= 12; a++) {
+    reset(); nextMinute(); cellV = 3.62f;
+    usbPinReads = 0; pinFlipAt = a; pinFlipAt2 = a + 1; railReads = 0;
+    float v = w.cellNow();
+    pinFlipAt = pinFlipAt2 = -1; usbIn = false;
+    if (v > 0 && (v != 3.62f || railReads > 0)) pulseBad++;
+  }
+  snprintf(what, sizeof what, "a cable pulse during the sample: the cell's figure or none (%d wrong)", pulseBad);
+  check(pulseBad == 0, what);
+  // the lowest reading is kept for the record, raw
+  reset(); nextMinute(); cellV = 3.50f; w.cellNow(); nextMinute(); cellV = 3.40f; w.cellNow();
+  nextMinute(); cellV = 3.80f; w.cellNow();
+  check(minVoltSeen == 3.40f, "minVoltSeen: the lowest raw reading");
 }
 
-// The dock leaves on its own debounced pin reads, with no chargeState() call
-// between; a silent replug must not inherit the last plug-in's FULL
-static void dockUnplug(float bfv) {
-  char what[200];
-  reset(bfv);
-  cellV = 3.80f * bfv / 4.20f;
-  vlog[0] = (uint8_t)(cellV * 50.0f + 0.5f); vlogIdx = 1;   // the hourly log's last
-  wake();
-  usbIn = true; statLow = true; wake(); minutes(12); wake();
-  statLow = false; minutes(1);
-  Seen f = wake();
-  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): a genuine FULL first", bfv);
-  check(f.cs == 2 && chgLearned, what);
+static void low() {
+  char what[160];
+  // entry: three wakes below 3.40, not one or two; LOW starts no fetch
+  reset(); cellV = 3.39f;
+  bool s[3];
+  for (int i = 0; i < 3; i++) { nextMinute(); wakeTick(); s[i] = battLow; }
+  check(!s[0] && !s[1] && s[2], "LOW: after the 3rd wake below 3.40 V, not the 1st or 2nd");
+  check(!forceFetch && !fetchPending && nextTryWake == 0, "LOW: starting it asks for no fetch");
+  // a wake drawn many times counts once
+  reset(); cellV = 3.39f;
+  for (int i = 0; i < 2; i++) { nextMinute(); for (int d = 0; d < 4; d++) wakeTick(); }
+  check(!battLow && lowDownWakes == 2, "LOW: two wakes drawn four times each are two wakes, not eight");
+  // the line itself and a wake at it
+  reset(); cellV = 3.40f;
+  for (int i = 0; i < 5; i++) { nextMinute(); wakeTick(); }
+  check(!battLow, "LOW: 3.40 V is not below 3.40 V");
+  reset();
+  float seq[] = { 3.39f, 3.39f, 3.41f, 3.39f, 3.39f };
+  for (float v : seq) { cellV = v; nextMinute(); wakeTick(); }
+  check(!battLow, "LOW: a wake at or above 3.40 restarts the count");
+  // exit: three wakes at 3.50 or more
+  reset(); battLow = true; cellV = 3.50f;
+  for (int i = 0; i < 3; i++) { nextMinute(); wakeTick(); s[i] = battLow; }
+  check(s[0] && s[1] && !s[2], "LOW: over on the 3rd wake at 3.50 V, not the 1st or 2nd");
+  reset(); battLow = true;
+  float up[] = { 3.55f, 3.55f, 3.49f, 3.55f, 3.55f };
+  for (float v : up) { cellV = v; nextMinute(); wakeTick(); }
+  check(battLow, "LOW: a wake below 3.50 restarts the recovery count");
+  reset(); battLow = true; cellV = 3.45f;
+  for (int i = 0; i < 10; i++) { nextMinute(); wakeTick(); }
+  check(battLow, "LOW: between 3.40 and 3.50 it holds (hysteresis)");
+  // USB ends it at once, counts and all, and the cable's rules follow
+  reset(); battLow = true; lowUpWakes = 2; cellV = 3.30f; usbIn = true;
+  bool onCable = w.battLowNow();
+  check(!battLow && !onCable && lowUpWakes == 0 && lowDownWakes == 0,
+        "LOW: USB ends it at once (chargeState), counts cleared");
+  usbIn = false; nextMinute(); wakeTick();
+  check(!battLow && lowDownWakes == 1, "LOW: unplugged at 3.30 V it needs its three wakes again");
+  // a reset: the first reading decides, below the exit line at once
+  for (float v : { 3.45f, 3.49f }) {
+    reset(); w.lowAfterReset = true; cellV = v; nextMinute(); wakeTick();
+    snprintf(what, sizeof what, "LOW after a reset at %.2f V: at once (a reset is no way out of LOW)", v);
+    check(battLow && !w.lowAfterReset, what);
+  }
+  reset(); w.lowAfterReset = true; cellV = 3.50f; nextMinute(); wakeTick();
+  check(!battLow && !w.lowAfterReset, "after a reset at 3.50 V: no LOW, and the rule is used up");
+  // a reset on the cable: nothing decided until the first reading of the cell
+  reset(); w.lowAfterReset = true; usbIn = true; nextMinute(); wakeTick();
+  check(!battLow && w.lowAfterReset, "after a reset on the cable: decided at the first reading of the cell");
+  usbIn = false; cellV = 3.45f; nextMinute(); wakeTick();
+  check(battLow, "and then from that reading");
+  // no reading this wake: nothing counted
+  reset(); cellV = 3.39f; nextMinute(); wakeTick(); nextMinute();
+  w.lowTick(-1, true); w.lowTick(3.30f, false);
+  check(lowDownWakes == 1, "LOW: a wake with no reading, or not its first, counts nothing");
+  check(statReads == 0, "GPIO10 never read by LOW");
+}
+
+static const uint8_t Watch_LT_FETCH = W::LT_FETCH, Watch_LT_WALLET = W::LT_WALLET,
+                     Watch_LT_FEE = W::LT_FEE, Watch_LT_TIP = W::LT_TIP;
+static const uint8_t Watch_LT_FEEDS = Watch_LT_FEE | Watch_LT_TIP;
+static void saver() {
+  char what[160];
+  for (uint8_t p : { 0, 1, 2 }) {
+    reset(); battProfile = p; cellV = 3.39f;
+    uint32_t f0 = w.fetchFloorMin(), w0 = w.walletEveryMin(); long s0 = w.staleAfter();
+    for (int i = 0; i < 3; i++) { nextMinute(); wakeTick(); }
+    uint32_t f1 = w.fetchFloorMin(), w1 = w.walletEveryMin(); long s1 = w.staleAfter();
+    snprintf(what, sizeof what, "profile %u, LOW: Saver's floor 60, wallet 120, stale 65 (got %u, %u, %ld)",
+             p, f1, w1, s1);
+    check(battLow && f1 == 60 && w1 == 120 && s1 == 65 && w.profileNow() == 2, what);
+    snprintf(what, sizeof what, "profile %u, LOW: the saved choice untouched (%u)", p, battProfile);
+    check(battProfile == p, what);
+    // recovered: each scheduler on Saver until it next runs, the saved profile after
+    cellV = 3.60f;
+    for (int i = 0; i < 3; i++) { nextMinute(); wakeTick(); }
+    uint32_t f2 = w.fetchFloorMin(), w2 = w.walletEveryMin(); long s2 = w.staleAfter();
+    snprintf(what, sizeof what, "profile %u, LOW over: Saver's 60 / 120 / 65 until each runs (got %u, %u, %ld)",
+             p, f2, w2, s2);
+    check(!battLow && lowTail == (Watch_LT_FETCH | Watch_LT_WALLET | Watch_LT_FEEDS) && f2 == 60 && w2 == 120 &&
+          s2 == 65 && w.profileNow() == p && !w.lowFeeOk() && !w.lowTipOk(), what);
+    check(nextTryWake == 0 && !forceFetch && !fetchPending, "LOW over: nothing held back, nothing asked for");
+    lowTail &= (uint8_t)~Watch_LT_FETCH;            // the fetch ran (maybeFetch)
+    snprintf(what, sizeof what, "profile %u, the tail's fetch: its own floor %u and stale %ld again, the wallet still 120",
+             p, w.fetchFloorMin(), w.staleAfter());
+    check(w.fetchFloorMin() == f0 && w.staleAfter() == s0 && w.walletEveryMin() == 120 && !w.lowFeeOk(), what);
+    lowTail &= (uint8_t)~Watch_LT_WALLET;           // the sweep ran (fetchWallet)
+    check(w.walletEveryMin() == w0, "the tail's sweep: its own wallet gap again");
+  }
+  // LOW starting during a tail: LOW is Saver itself, the tail is dropped
+  reset(); lowTail = 3; cellV = 3.30f;
+  for (int i = 0; i < 3; i++) { nextMinute(); wakeTick(); }
+  check(battLow && lowTail == Watch_LT_FEEDS, "LOW during a tail: the tail dropped (LOW is Saver), the feeds unanswered");
+  // in LOW only this run's answer counts; after it, one since
+  w.feeHeardRun = true;
+  bool inLow = w.lowFeeOk() && !w.lowTipOk();
+  w.feeHeardRun = false;
+  check(inLow && !w.lowFeeOk(), "LOW: a fee judges only on this run's answer, the tip apart");
+  // on the cable: LOW and its tail over, the dock's pace and the saved profile
+  reset(); battProfile = 0; battLow = true; lowTail = 3 | Watch_LT_FEEDS; usbIn = true;
+  check(w.profileNow() == 0 && w.fetchFloorMin() == 0 && w.walletEveryMin() == WALLET_EVERY_MIN &&
+        lowTail == Watch_LT_FEEDS && !w.lowFeeOk() && !w.lowTipOk(),
+        "on the cable LOW and its tail are over: the saved profile; the feeds wait for their answers");
+  // the tail alone (LOW already over), then the cable: the tail ends too
+  reset(); battProfile = 0; battLow = false; lowTail = 3; usbIn = false;
+  bool tailOnCell = w.fetchFloorMin() == 60 && w.lowFeeOk();
+  usbIn = true;
+  check(tailOnCell && w.chargeState() == CS_USB && lowTail == 0 && w.fetchFloorMin() == 0 && w.lowFeeOk(),
+        "LOW's tail, then the cable: the tail over at once (the cable's own rules)");
   w.inDocked = true;
-  usbIn = false;                                // the dock's six low reads saw it
-  w.dockTeardown();
-  usbIn = true; statLow = false;                // replugged, the IC silent
-  Seen r = wake();
-  std::printf("  [battFullV %.2f] dock exit then silent replug: %s %s%d%%, seen LOW %d, learned %d\n", bfv,
-              nm(r.cs), r.est ? "~" : "", r.pct, chgSeenOn, chgLearned);
-  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): the replug is a new plug-in, UNKNOWN, ~95 at most, not FULL", bfv);
-  check(!w.inDocked && r.cs == 3 && !chgSeenOn && !chgLearned && r.est && r.pct <= 95, what);
-  minutes(USB_SETTLE_MIN + 1);
-  Seen s2 = wake();
-  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): and still not FULL once settled, the IC silent", bfv);
-  check(s2.cs == 3, what);
-  // the settle clock restarts too: after the dock's exit, a replug whose IC
-  // charges and stops within a minute is still being confirmed, not FULL
-  w.inDocked = true; usbIn = false; w.dockTeardown();
-  usbIn = true; statLow = true; wake();
-  statLow = false; minutes(1);
-  Seen q = wake();
-  snprintf(what, sizeof what, "dock unplug (battFullV %.2f): a quick LOW then HIGH after the replug is CHECKING, not FULL (%s)", bfv, nm(q.cs));
-  check(q.cs == 3 && chgSeenOn, what);
+  check(w.fetchFloorMin() == 0 && w.walletEveryMin() == WALLET_EVERY_MIN, "docked: the dock's own pace");
 }
 
-// The figure on the cell after an unplug, on the stack with #30's latch
-// (battery_latch.h): #47's cableOut() ends the plug-in and empties the
-// latch, the first reading on the cell is the run's start level, and from
-// there the latch takes the best of its first minutes, one figure a minute
-static void latchAfterUnplug(float bfv) {
-#ifdef HAVE_LATCH
-  char what[220];
-  reset(bfv); cellV = 3.80f; wake();
-  usbIn = true; wake(); minutes(30); wake();         // half an hour on the cable
-  usbIn = false; cellV = 3.60f; minutes(1);
-  Seen a = wake();                                   // the first on the cell, low after the radio
-  int start = runStartPct; bool runFromNow = runStartT == nowS;
-  nowS += 10; cellV = 3.66f; Seen a2 = wake();       // later in the same minute: the same figure
-  minutes(1); cellV = 3.80f; Seen b = wake();        // a minute on, the cell's real level
-  minutes(1); Seen c = wake();
-  std::printf("  [battFullV %.2f] after the unplug: %d, same minute %d, then %d, %d; run start %d\n",
-              bfv, a.pct, a2.pct, b.pct, c.pct, start);
-  snprintf(what, sizeof what, "latch (battFullV %.2f): the first figure on the cell is a reading, and the run's start (%d, %d)", bfv, a.pct, start);
-  check(a.cs == 0 && a.pct >= 0 && !a.est && start == a.pct && runFromNow, what);
-  snprintf(what, sizeof what, "latch (battFullV %.2f): one figure a minute (%d, %d)", bfv, a.pct, a2.pct);
-  check(a2.pct == a.pct, what);
-  snprintf(what, sizeof what, "latch (battFullV %.2f): a low first reading does not stick, the start window lets it rise (%d -> %d)", bfv, a.pct, b.pct);
-  check(b.pct > a.pct && c.pct == b.pct, what);
-  snprintf(what, sizeof what, "latch (battFullV %.2f): the run's start stays the first reading (%d)", bfv, runStartPct);
-  check(runStartPct == start, what);
-#else
-  (void)bfv;
-#endif
-}
-// JOE keeps its own screen on the cable (no card), so its battery figure
-// says only what it knows: the live reading on the cell, the ~ estimate
-// charging, 100 at FULL, and USB, not a figure, when the IC says nothing
-// (UNKNOWN, CHECKING): the held reading on battery has no label there
-static void joeBatt(float bfv) {
-  char what[200];
-#ifndef HAVE_JOE_BATT
-  (void)bfv; (void)what;
-#else
+static void joe() {
   auto line = [](void) { display.printed.clear(); w.joeBattery();
                          std::string o; for (auto &x : display.printed) o += x; return o; };
-  auto digit = [](const std::string &t) { return t.find_first_of("0123456789") != std::string::npos; };
-  // OP's unit: the IC never says anything
-  reset(bfv); cellV = 3.80f; dispMode = M_JOE; wake();
-  std::string onCell = line();
-  usbIn = true; minutes(1); wake();
-  std::string unk = line();
-  minutes(5); std::string unk5 = line();
-  // a working charger: charging, then HIGH again before it settles
-  // (CHECKING), then settled (FULL), as the card's own sequence
-  reset(bfv); cellV = 3.80f; dispMode = M_JOE; wake();
-  usbIn = true; wake();
-  statLow = true; minutes(1); wake();
-  std::string chg = line();
-  statLow = false; minutes(1); wake();               // HIGH again, unsettled: CHECKING
-  std::string chk = line(); int chkCs = w.chargeState();
-  minutes(10); wake();                               // settled HIGH after LOW: FULL
-  std::string full = line(); int fullCs = w.chargeState();
-  reset(bfv); dispMode = M_JOE; usbIn = true; wake();   // no reading at all
-  std::string none = line();
-  std::printf("  [battFullV %.2f] JOE battery: cell '%s', unknown '%s', charging '%s', checking '%s', none '%s'\n",
-              bfv, onCell.c_str(), unk.c_str(), chg.c_str(), chk.c_str(), none.c_str());
-  snprintf(what, sizeof what, "JOE (battFullV %.2f): on the cell, the live figure, no ~ ('%s')", bfv, onCell.c_str());
-  check(digit(onCell) && onCell.find('~') == std::string::npos && onCell.find('%') != std::string::npos, what);
-  snprintf(what, sizeof what, "JOE (battFullV %.2f): UNKNOWN says USB, no figure, then or later ('%s', '%s')", bfv, unk.c_str(), unk5.c_str());
-  check(unk == "USB" && unk5 == "USB", what);
-  snprintf(what, sizeof what, "JOE (battFullV %.2f): CHARGING shows the ~ estimate ('%s')", bfv, chg.c_str());
-  check(!chg.empty() && chg[0] == '~' && digit(chg), what);
-  snprintf(what, sizeof what, "JOE (battFullV %.2f): CHECKING says USB ('%s'), and with no reading at all too ('%s')", bfv, chk.c_str(), none.c_str());
-  check(chkCs == 3 && chk == "USB" && none == "USB", what);
-  snprintf(what, sizeof what, "JOE (battFullV %.2f): FULL from the IC shows 100%% ('%s', state %d)", bfv, full.c_str(), fullCs);
-  check(fullCs == 2 && full == "100%", what);
-#endif
+  reset(); nextMinute(); cellV = 3.70f;
+  std::string cell = line();
+  usbIn = true; std::string usb = line();
+  statLow = true; std::string usbLow = line();
+  usbIn = false; statLow = false; battLow = true; nextMinute(); cellV = 3.35f;
+  std::string lowW = line();
+  check(cell.empty(), "JOE on the cell: no word, the bars are the level (no percentage)");
+  check(usb == "USB" && usbLow == "USB", "JOE on the cable: USB, whatever GPIO10 says");
+  check(lowW == "LOW", "JOE while LOW: LOW");
+  // the '!' beside the glyph: not when LOW is printed there (the word says it)
+  reset(); nextMinute(); cellV = 3.35f; battLow = true;
+  display.joeBang = 0; line();
+  int withLow = display.joeBang;
+  reset(); nextMinute(); cellV = 3.35f; battLow = false;
+  display.joeBang = 0; std::string quiet = line();
+  check(withLow == 0, "JOE while LOW at 0 bars: LOW beside the glyph, no '!' to run into it");
+  check(display.joeBang > 0 && quiet.empty(), "JOE at 0 bars, not LOW yet: the '!' (no word there)");
 }
+
+static void restFace() {
+  reset(); nextMinute(); cellV = 3.70f;
+  int16_t a = w.restBattNow();
+  nextMinute(); cellV = 3.65f; int16_t b = w.restBattNow();
+  nextMinute(); cellV = 3.55f; int16_t c = w.restBattNow();
+  battLow = true; int16_t d = w.restBattNow();
+  usbIn = true; int16_t e = w.restBattNow();
+  check(a == b && b != c && c != d && d != e && e == 18,
+        "rest face: redraws when the bars, LOW or the cable change, not for a reading within a bar");
+}
+
+// An update from #70 with RTC RAM kept and the magic still 0161 (the layout
+// guard's own premise: RTC survives a reflash): the reused slots hold #70's
+// values under their old meanings. The first run is a reset run, and
+// batteryAfterReset() starts the battery's state again before anything reads
+// it. Seeded with what a #70 watch can hold.
+static void migration() {
+  char what[200];
+  struct Legacy { const char *name; float bfv; uint32_t chgFromT; bool chgLearned; uint8_t runStartPct, runProf;
+                  int16_t restHrs; uint8_t coldLow, chgFromPct; };
+  const Legacy L[] = {
+    { "calibrated, on the cable, learned",  3.92f, 1797580800u - 600, true,  87, 2, 40, 1, 40 },
+    { "uncalibrated, off the cable",        4.20f, 0,                  false, 255, 0, -2, 0, 255 },  // the -1s
+    { "the minute key colliding",           3.92f, 1797580800u / 60,   true,  2,  2, 12, 1, 3 },   // chgFromT == a minute
+  };
+  for (const Legacy &g : L)
+    for (float v : { 3.70f, 3.45f, 3.20f }) {
+      reset(); nextMinute();
+      battRaw = g.bfv; battMin = g.chgFromT == 1797580800u / 60 ? nowS / 60 : g.chgFromT;
+      battLow = g.chgLearned; lowDownWakes = g.runStartPct; lowUpWakes = g.runProf;
+      restBattShown = g.restHrs; restLowWakes = g.coldLow; lowTail = g.chgFromPct;
+      cellV = v;
+      w.batteryAfterReset();
+      bool clean = battRaw < 0 && battMin == 0 && !battLow && lowDownWakes == 0 && lowUpWakes == 0 && lowTail == 0 &&
+                   restLowWakes == 0 && restBattShown == -2 && w.lowAfterReset;
+      wakeTick();                                       // the reset run's first draw
+      Glyph gl = glyph();
+      bool wantLow = v < BATT_LOW_OK_V;
+      int wantBars = battBars(v);
+      snprintf(what, sizeof what, "update from #70 (%s), first draw at %.2f V: state afresh, the reading taken (%.2f), "
+               "LOW %s, %d bars", g.name, v, battRaw, wantLow ? "at once" : "off", wantBars);
+      check(clean && battRaw == v && battLow == wantLow && gl.bars == wantBars && !w.lowAfterReset, what);
+    }
+  // the hazard it closes: without it, #70's chgLearned shows LOW at 3.70 V
+  reset(); nextMinute(); battLow = true; cellV = 3.70f; wakeTick();
+  check(battLow, "control: a legacy chgLearned left in place would show LOW at 3.70 V (why it is cleared)");
+}
+
 int main() {
-  for (float bfv : { 3.92f, 4.20f }) { joeBatt(bfv); latchAfterUnplug(bfv); }
-  for (float bfv : { 3.92f, 4.20f }) { dockUnplug(bfv); }
-  for (float bfv : { 3.92f, 4.20f }) { opSequence(bfv); longCharge(bfv); genuine(bfv); noRenderReplug(bfv); unsettledStop(bfv);
-                                       fromFull(bfv); cableMidReading(bfv); }
+  bars(); oneReading(); low(); saver(); joe(); restFace(); migration();
+  check(statReads == 0, "GPIO10 is never read, in any scenario");
   std::printf("charge_path_test: %d checks, %d failed\n", checks, fails);
   return fails;
 }
@@ -698,52 +468,80 @@ subprocess.run([cxx, "-std=c++11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-p
                 "-Wno-unused-function", "-Wno-format-truncation", *extra, "-I", str(sketch), str(cpp), "-o", str(exe)], check=True)
 fails = subprocess.run([str(exe)]).returncode
 
-# The dock: it opens on its own only on CS_FULL, and by hand with a button
-# held while plugging in. Checked in the sketch's own dockedLoop().
-dock = extract("  void dockedLoop() {")
+# Source: the V3's battery (charge_state.h, battery_gauge.h), in the sketch's
+# own text, comments stripped
+code = "\n".join(re.sub(r"//.*$", "", l) for l in src.split("\n"))
+dock = extract("  void dockedLoop() {") or ""
+about = extract("  void myShowAbout() {") or ""
 checks = []
 force = dock.find("bool force = (digitalRead(MENU_BTN_PIN) == BTN_ACTIVE ||")
-gate = dock.find("if (!force && chargeState() != CS_FULL) {")
-checks.append((force >= 0 and gate > force, "dock: a held button forces it; otherwise it waits for CS_FULL"))
-checks.append(("chargeState() != 2" not in dock and "chargeState() == 2" not in dock,
-               "dock: no bare state numbers left in the dock's decisions"))
-# The bolt on the glyph means charging: only CS_CHARGING draws it
-glyph = extract("  void drawBattery(int x, int y) {")
-checks.append(("bool charging = (cs == CS_CHARGING);" in glyph and "CS_UNKNOWN" not in glyph,
-               "glyph: the bolt only for CS_CHARGING, never for UNKNOWN"))
-# About's line and the corner tag say what the IC says (charge_state.h)
-about = extract("  void myShowAbout() {")
-checks.append(("chargeAboutLine(cs, chgSeenOn)" in about and "USB  IDLE" not in src and
-               "digitalRead(CHG_STAT_PIN) == LOW ?" not in about,
-               "About: the line comes from chargeAboutLine(), the raw pin and IDLE are gone"))
-checks.append(("strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX" in about,
-               "About: the temperature only where the line still fits"))
+gate = dock.find("if (!force) {")
+checks.append((force >= 0 and gate > force and "CS_FULL" not in code,
+               "dock: only a button held as it checks opens it; no FULL anywhere"))
+checks.append(("const bool chargeSaver = true;" in dock and "lastChargeCheck" not in dock,
+               "dock: modem sleep and the slow polls always (the V3 never learns full)"))
+checks.append(("CHG_STAT_PIN" not in code and "CS_CHARGING" not in code and "CS_UNKNOWN" not in code,
+               "GPIO10: never read; no charging or unknown state left"))
+retired = ["batteryPctShown", "batteryPct", "hoursLeft", "blocksLeft(h", "fmtHours", "curvePct",
+           "trueVolts", "battVoltsTrue", "endRun", "lastLoggedPct", "battEstimated", "battOnCell",
+           "chgRate", "CHG_RATE_DEFAULT", "CHG_EST_CAP", "V3_FULL_RAW", "battFullV", "chgLearned",
+           "coldLowVolt", "restHrsShown", "cableGone", "cableOut", "RUN_H_", "battery_latch.h"]
+left = [r for r in retired if re.search(r"\b" + re.escape(r), code)]
+checks.append((not left, "the percentage, hours, learned rate and calibration are gone (left: %s)" % ", ".join(left)))
+checks.append(('"bfv"' not in code and '"chgRate"' not in code and '"runH' not in code and
+               "heldFor(UP_BTN_PIN, 900)" not in about,
+               "flash: no bfv, chgRate or runH key read or written, no hold-UP gesture in About"))
+# the tombstones: declared (the RTC layout stays 0161), only ever assigned
+for t in ("chgSeenOn", "usbSeenWake", "runH", "runStartT", "shownBattPct", "battWin"):
+    uses = [m.start() for m in re.finditer(r"\b" + t + r"\b", code)]
+    reads = []
+    for u in uses:
+        line = code[code.rfind("\n", 0, u) + 1:code.find("\n", u)]
+        if line.strip().startswith("RTC_DATA_ATTR"):
+            continue
+        if re.match(t + r"(\[[^\]]*\])?\s*=(?!=)", code[u:]):
+            continue
+        reads.append(line.strip())
+    checks.append((len(uses) >= 2 and not reads,
+                   "tombstone " + t + ": declared and written, never read" + (" (" + reads[0] + ")" if reads else "")))
+glyph = extract("  void drawBattery(int x, int y, bool mark = true) {") or ""
+checks.append(("bool cable = (chargeState() == CS_USB);" in glyph and "battBars(cellNow())" in glyph and
+               "if (cable) {" in glyph and "if (mark && !cable && bars == 0) {" in glyph,
+               "glyph: the bolt from the cable, the bars from the wake's reading, the '!' unless a word follows"))
+checks.append(("chargeAboutLine(cs)" in about and "strlen(u) + strlen(tc) <= CHARGE_ABOUT_MAX" in about and
+               "battBars(cellNow())" in about and "Pwr  raw %.2fV%s" in about,
+               "About: the bars and LOW, the raw reading as the diagnostic, the cable line"))
 checks.append(('strcpy(tag, "CHG")' not in src and "strcpy(tag, chargeTag(chargeState()));" in src,
-               "tag: CHG only via chargeTag(), never on any cable"))
-# Every observed disconnect ends the plug-in in one place
-checks.append(("      cableGone();\n" in extract("  int chargeState() {") and
-               re.search(r"    (?:if \(!dockOffExit\) )?cableGone\(\);", dock[dock.index('[dock] exit (usb removed)'):]),
-               "unplug: chargeState() and the dock's exit both end the plug-in through cableGone()"))
-# The hourly log samples the cell through cellVolts(), never after a check
-# made only before the sample
-checks.append(("(wakeMin - vlogWake >= 60 || vlogWake == 0) && cellVolts(v)) {" in src and
-               "vlogWake == 0) && chargeState() == 0) {" not in src,
+               "tag: USB via chargeTag(), never CHG"))
+checks.append(("battLowTag(tag, sizeof(tag), e, staleAfter());" in code,
+               "tag: LOW in the corner on the cell, with the face's age once stale"))
+checks.append(("(wakeMin - vlogWake >= 60 || vlogWake == 0) && cellVolts(v)) {" in src,
                "hourly log: the sample is the cell's, the state read on both sides"))
-# Back to the face as it was before the charging card (OP, Dec 20): on the
-# cable the face body and the wallet's QR views draw as on the cell, the
-# buttons are the face's, and the dock opens by hand only with a button held
-# as it checks (no DOWN ask, no plug-in window)
-face = extract("  void drawFaceBody() {")
+body = extract("  void drawFaceBody() {") or ""
+checks.append(("lowTick(wakeV, wakeFresh);" in body and body.find("lowTick(wakeV, wakeFresh);") >
+               body.find("if (g != RG_GO) { restSleep(); return; }") and
+               "if (restRun != RUN_WAKE) batteryAfterReset();" in body and
+               body.find("if (restRun != RUN_WAKE) batteryAfterReset();") < body.find("int g = restGuard("),
+               "drawFaceBody: LOW steps from the rest check's own reading, after it; a reset run starts the battery's RTC state afresh, before the check"))
+checks.append(("uint8_t b = profileFor(LT_FETCH);" in (extract("  uint32_t fetchFloorMin() {") or "") and
+               "uint8_t b = profileFor(LT_WALLET);" in (extract("  uint32_t walletEveryMin() {") or "") and
+               sorted(l.strip() for l in code.split("\n")
+                      if re.search(r"\bbattProfile\s*=(?!=)", l) and "RTC_DATA_ATTR" not in l) ==
+               sorted(['battProfile = p.getUChar("batt", 0);', 'if (battProfile > 2) battProfile = 0;',
+                       'battProfile = (uint8_t)val[0];']),
+               "profile: the schedule reads the profile in effect; only loadPrefs and the menu set the saved one"))
+# Back to the face as it was before the charging card (OP, Dec 20)
+face = extract("  void drawFaceBody() {") or ""
 checks.append(("drawChargeCard" not in src and "chargeCardUp" not in src and "DRAWN_CARD" not in src,
                "card: nothing draws a charging card or asks whether one is up"))
 checks.append(("    if (dispMode == M_WALT && walletView > 0) {" in face and "drawFaceBodyOnce" not in src,
                "face: the face body and the wallet's QR views draw on the cable as on the cell"))
-checks.append((extract("  void downPressed() {") == "  void downPressed() {\n    leaveFace(prevFace(dispMode));\n  }",
+checks.append(((extract("  void downPressed() {") or "") == "  void downPressed() {\n    leaveFace(prevFace(dispMode));\n  }",
                "buttons: DOWN is the previous face, on the cable too"))
-checks.append((extract("  void upPressed() {").startswith(
+checks.append(((extract("  void upPressed() {") or "").startswith(
                    "  void upPressed() {\n    pinMode(UP_BTN_PIN, INPUT);\n    if (heldFor(UP_BTN_PIN, 600)) {"),
                "buttons: UP is the face's (held: fetch everything), on the cable too"))
-checks.append((extract("  bool backPressed() {").startswith(
+checks.append(((extract("  bool backPressed() {") or "").startswith(
                    "  bool backPressed() {\n    if (travelActive && heldFor(BACK_BTN_PIN, 600)) {"),
                "buttons: BACK is the face's, on the cable too"))
 _f = dock.find("    bool force = ")

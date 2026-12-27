@@ -184,7 +184,7 @@ int main() {
     check(w.resting == k && w.flash == k, what);
   }
   for (uint8_t k : K) {
-    // OP's unit on USB: the charge IC says nothing (#47's CS_UNKNOWN, 3).
+    // OP's unit on USB (any non-zero chargeState(): the cable is in).
     // A cable is a cable: the rest ends there too, or it never would
     const char *kn = k == RESTING_FLAT ? "flat" : "brownout";
     Watch w; w.resting = k; w.flash = k; w.charger = 3;

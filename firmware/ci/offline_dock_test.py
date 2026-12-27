@@ -12,11 +12,12 @@ there, offlineEnter().
 What it holds (A's review of #60, Dec 20):
   - docked and polling, MENU > Go Offline from the dock's menu ends the dock
     at its next step: no request begins after it, the radio is off, the flag
-    is in flash, and the cable's state is left alone (no cableGone());
+    is in flash, and nothing about the cable is touched;
   - a long UP the wearer had queued behind it never reaches the dock: the
     watchdog cannot rejoin on the try and resume the polls while OFFLINE
     (520d2ec could);
-  - with the cable pulled, the dock still ends as it always has (cableGone);
+  - with the cable pulled, the dock still ends as it always has (the V3
+    keeps no plug-in history, so there is nothing else to end: no cableGone());
   - after a price-only reconnect (the tip and fee still owed), the dock's own
     tip 970969 -> 970972 closes the gap before the real markMoments: no card
     for 970970, birthdays quiet; the real checkAlarms judges the block alarm
@@ -202,7 +203,7 @@ struct Watch {
   long blockHeight = 930145;
   uint32_t lastWalletMin = 0; float mempoolBlocks = 0; long long lastTxSats = 0; uint64_t walletSats = 0;
   bool haveWallet = false;
-  int dispMode = M_PRICE, drawnMode = 0, facePartials = 0, walletView = 0, recvIndex = 0, charge = CS_FULL;
+  int dispMode = M_PRICE, drawnMode = 0, facePartials = 0, walletView = 0, recvIndex = 0, charge = CS_USB;
   ev_t evQueue = 0, evShown = 0;
   long long evPaySats = 0; bool evPayLn = false;
   char lnVerify[8] = "", lnInvoice[8] = "";
@@ -214,6 +215,10 @@ struct Watch {
 
   void loadPrefs() { if (prefsLoaded) return; prefsLoaded = true; offlineOn = loadOffline(); }
   int chargeState() { return charge; }
+  // LOW (battery_gauge.h): over on the cable, which the dock always is
+  bool tipHeardRun = false, feeHeardRun = false, battLow = false; uint8_t lowTail = 0;
+  enum { LT_FEE = 4, LT_TIP = 8 };
+  bool lowFeeOk() { return true; } bool lowTipOk() { return true; }   // after LOW's answers: charge_path, offline_path
   float batteryVolts() { return 4.1f; } float getBatteryVoltage() { return 4.1f; } float batteryPct() { return 0.9f; }
   void partialRefresh() {} void displayFull() {} void offIfFull() {}
   void saveNetwork(String, String) {} void rememberAp() {}
@@ -250,7 +255,9 @@ static void check(bool ok, const char *what) {
   ++checks;
   if (!ok) { ++failed; std::printf("FAIL %s\n", what); }
 }
-static void fresh() { nvs.clear(); ms = 0; step = 0; pullAt = 1 << 30; pressAt.clear(); requests = 0;
+static void fresh() { nvs.clear(); ms = 0; step = 0; pullAt = 1 << 30; pressAt.clear();
+  pressAt[0] = MENU_BTN_PIN;   // a button held as the dock checks: the V3's only way in
+  requests = 0;
                       requestsAtEntry = -1; radioStarts = 0; netThere = true; wifiStatus = WL_IDLE; }
 
 int main() {
@@ -271,7 +278,7 @@ int main() {
           "Go Offline in the dock: the dock is over, the radio off");
     check(nvs[OFFLINE_KEY] == OFFLINE_YES && w.offline() && !w.offlineTry,
           "Go Offline in the dock: OFFLINE in flash, and no try was taken from a queued long UP");
-    check(w.cableGones == 0, "Go Offline in the dock: the cable's state is left alone (no cableGone())");
+    check(w.cableGones == 0, "Go Offline in the dock: nothing about the cable is touched");
   }
   // ---- OFFLINE before the dock is asked: its own join refuses, nothing polls ----
   { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_YES; pullAt = 600;
@@ -283,7 +290,7 @@ int main() {
     w.dockedLoop();
     std::snprintf(l, sizeof l, "reconnected: the dock opens and polls as before (%d requests), the cable pulled ends it",
                   requests);
-    check(requests > 0 && !w.inDocked && w.cableGones == 1 && !w.offline(), l);
+    check(requests > 0 && !w.inDocked && w.cableGones == 0 && !w.offline(), l);
   }
   // ---- Bitcoin (c1f66e6): a price-only reconnect, then the dock, 970969 -> 970972, the real markMoments ----
   { fresh(); Watch w; nvs[OFFLINE_KEY] = OFFLINE_NO; pullAt = 120; tipNow = 970972;
@@ -343,7 +350,7 @@ int main() {
   tipNow = 930200;
   // ---- the cable pulled: the dock ends as it always has ----
   { fresh(); Watch w; pullAt = 30; w.dockedLoop();
-    check(!w.inDocked && w.cableGones == 1 && !w.offline(), "online, cable pulled: cableGone(), as before");
+    check(!w.inDocked && w.cableGones == 0 && !w.offline(), "online, cable pulled: the dock ends, nothing else to end");
   }
   std::printf("offline_dock_test: %d checks, %d failed\n", checks, failed);
   return failed ? 1 : 0;

@@ -109,6 +109,7 @@ cpp = r'''
 #include <vector>
 #include "charge_state.h"
 #include "offline_mode.h"
+#include "battery_gauge.h"
 #define FETCH_EVERY_MIN 15
 #define NUM_CUR 20
 enum { PXP_NONE = 0, PXP_COINBASE = 1, PXP_BITPAY = 2 };
@@ -126,6 +127,8 @@ long blockHeight = 0;
 long estHeight() { return blockHeight + 42; }
 float fxRate[NUM_CUR] = {};
 int chargeState() { return chargeNow; }
+bool lowNow = false;                               // LOW (battery_gauge.h), on the cell only
+bool battLowNow() { return chargeNow == 0 && lowNow; }
 bool offlineNow = false;
 bool offline() { return offlineNow; }
 #include <cmath>
@@ -301,8 +304,8 @@ int main() {
   }
   haveData = false; blockHeight = 900000; dispMode = M_PRICE;
   inDocked = true; check(!strcmp(tagNow(), "DOCK"), "tag: DOCK still outranks NO PRICE");
-  inDocked = false; chargeNow = CS_CHARGING;
-  check(!strcmp(tagNow(), chargeTag(CS_CHARGING)), "tag: the charge tag still outranks NO PRICE");
+  inDocked = false; chargeNow = CS_USB;
+  check(!strcmp(tagNow(), chargeTag(CS_USB)), "tag: the cable's USB still outranks NO PRICE");
   chargeNow = 0; travelActive = true; check(!strcmp(tagNow(), "TRVL"), "tag: TRVL still outranks it");
   travelActive = false; fetchPending = true; check(!strcmp(tagNow(), "FTCH"), "tag: FTCH still outranks it");
   fetchPending = false; captivePortal = true; check(!strcmp(tagNow(), "PRTL"), "tag: PRTL still outranks it");
@@ -316,8 +319,8 @@ int main() {
     inDocked = true; snprintf(l, sizeof l, "tag: %s docked: DOCK", nm); check(!strcmp(tagNow(), "DOCK"), l);
     dockNetDown = true; snprintf(l, sizeof l, "tag: %s docked, Wi-Fi down: DK-", nm); check(!strcmp(tagNow(), "DK-"), l);
     dockNetDown = false; inDocked = false;
-    chargeNow = CS_CHARGING; snprintf(l, sizeof l, "tag: %s charging: the charge tag", nm);
-    check(!strcmp(tagNow(), chargeTag(CS_CHARGING)), l); chargeNow = 0;
+    chargeNow = CS_USB; snprintf(l, sizeof l, "tag: %s on the cable: USB", nm);
+    check(!strcmp(tagNow(), chargeTag(CS_USB)), l); chargeNow = 0;
     travelActive = true; snprintf(l, sizeof l, "tag: %s travelling: TRVL", nm); check(!strcmp(tagNow(), "TRVL"), l);
     travelActive = false; fetchPending = true; snprintf(l, sizeof l, "tag: %s fetching: %s", nm, m == M_WALT ? "SCAN" : "FTCH");
     check(!strcmp(tagNow(), m == M_WALT ? "SCAN" : "FTCH"), l); fetchPending = false;
@@ -369,19 +372,56 @@ int main() {
     fetchPending = false; inDocked = true; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks DOCK");
     inDocked = false; tempMode = TEMP_HOT; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks HOT");
     tempMode = TEMP_COLD; check(!strcmp(tagNow(), "OFF 6H"), "OFFLINE tag: OFF outranks COLD");
-    tempMode = TEMP_OK; chargeNow = CS_CHARGING;
-    check(!strcmp(tagNow(), chargeTag(CS_CHARGING)),
-          "OFFLINE tag: on the cable the charger's state (CHG), as it outranks OLD; the summary carries OFF");
-    chargeNow = CS_FULL;
-    check(!strcmp(tagNow(), chargeTag(CS_FULL)), "OFFLINE tag: on the cable, full: the charger's state too");
-    dispMode = M_FEES; chargeNow = CS_CHARGING;
-    check(!strcmp(tagNow(), chargeTag(CS_CHARGING)), "OFFLINE tag: FEE on the cable: the charger's state");
+    tempMode = TEMP_OK; chargeNow = CS_USB;
+    check(!strcmp(tagNow(), "USB"),
+          "OFFLINE tag: on the cable USB, as it outranks OLD; the summary carries OFF");
+    dispMode = M_FEES; chargeNow = CS_USB;
+    check(!strcmp(tagNow(), "USB"), "OFFLINE tag: FEE on the cable: USB");
     dispMode = M_HGHT;
     chargeNow = 0; travelActive = true; check(!strcmp(tagNow(), "TRVL"), "OFFLINE tag: a trip keeps TRVL");
     travelActive = false; dispMode = M_WALT; walletScanArmed = true;
     check(!strcmp(tagNow(), "SCAN"), "OFFLINE tag: SCAN, the one sweep a reconnect can arm, keeps SCAN");
     walletScanArmed = false; offlineNow = false; dispMode = M_HGHT;
     check(!strcmp(tagNow(), "OLD 6H"), "online again: the same face says OLD 6H");
+  }
+
+  // ---- LOW (battery_gauge.h): the corner on the cell, with the face's age once it is OLD ----
+  {
+    wakeMin = 20000; inDocked = false; chargeNow = 0; tempMode = TEMP_OK; captivePortal = false;
+    fetchPending = false; travelActive = false; walletScanArmed = false; offlineNow = false;
+    lowNow = true;
+    struct T { const char *label; int mode; bool have; long height; uint32_t heightAt, priceAt; const char *want; };
+    const T low[] = {
+      {"PRC, fresh", M_PRICE, true, 900000, 19995, 19995, "LOW"},
+      {"PRC, 25 min (OLD at staleAfter 20)", M_PRICE, true, 900000, 19995, 19975, "LOW 25M"},
+      {"PRC, 6 h", M_PRICE, true, 900000, 19995, 19640, "LOW 6H"},
+      {"HGT, the older of height and price", M_HGHT, true, 900000, 19640, 19995, "LOW 6H"},
+      {"MEM, its height's age", M_MEMP, true, 900000, 19880, 19995, "LOW 2H"},
+      {"CAP, the older of the two", M_MCAP, true, 900000, 19995, 19880, "LOW 2H"},
+      {"CAP, no fetched height: no age claim", M_MCAP, true, 0, 0, 19880, "LOW"},
+      {"FEE: no age claim", M_FEES, true, 900000, 19640, 19640, "LOW"},
+      {"WAL: no age claim", M_WALT, true, 900000, 19640, 19640, "LOW"},
+      {"MKT: no age claim, not its reading's tag", M_FMKT, true, 900000, 19640, 19640, "LOW"},
+      {"PRC, nothing ever came", M_PRICE, false, 0, 0, 0, "LOW"},
+      {"PRC, 3 days: capped at 48H", M_PRICE, true, 900000, 19995, 15000, "LOW 48H"},
+    };
+    for (const T &t : low) {
+      dispMode = t.mode; haveData = t.have; blockHeight = t.height; lastHeightWake = t.heightAt;
+      lastFetchMin = t.priceAt;
+      char l[140]; snprintf(l, sizeof l, "LOW tag: %s -> %s (%s)", t.label, t.want, tagNow());
+      check(!strcmp(tagNow(), t.want), l);
+    }
+    dispMode = M_PRICE; haveData = true; blockHeight = 900000; lastHeightWake = 19995; lastFetchMin = 19995;
+    captivePortal = true; check(!strcmp(tagNow(), "LOW"), "LOW tag: outranks PRTL");
+    captivePortal = false; fetchPending = true; check(!strcmp(tagNow(), "LOW"), "LOW tag: outranks FTCH");
+    fetchPending = false; tempMode = TEMP_HOT; check(!strcmp(tagNow(), "LOW"), "LOW tag: outranks HOT");
+    tempMode = TEMP_COLD; check(!strcmp(tagNow(), "LOW"), "LOW tag: outranks COLD");
+    tempMode = TEMP_OK; offlineNow = true; check(!strcmp(tagNow(), "LOW"), "LOW tag: outranks OFF (the summary carries OFF)");
+    offlineNow = false; travelActive = true; check(!strcmp(tagNow(), "TRVL"), "LOW tag: a trip keeps TRVL");
+    travelActive = false; walletScanArmed = true; check(!strcmp(tagNow(), "SCAN"), "LOW tag: SCAN keeps SCAN");
+    walletScanArmed = false; chargeNow = CS_USB; check(!strcmp(tagNow(), "USB"), "LOW on the cable: USB (the cable ends LOW)");
+    chargeNow = 0; lowNow = false; check(!strcmp(tagNow(), "LIVE"), "control: LOW off, fresh: LIVE");
+    lastFetchMin = 19640; check(!strcmp(tagNow(), "OLD 6H"), "control: LOW off, 6 h: OLD 6H");
   }
 
   // ---- MKT and BSK without a price: their BTC comparisons print no number ----
