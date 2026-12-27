@@ -186,7 +186,7 @@ M = [
  # the diagnostics (diag_record.h; diag_path_test.py, diag_record_test.cpp)
  ("diag", DGR, "  if (d.open) return false;\n  diagEnter(d, DR_HELD", "  if (false) return false;\n  diagEnter(d, DR_HELD", "B a held rest never overwrites the entry on record"),
  ("diag", DGR, "  if (d.rstCount >= DIAG_RST_MAX && d.rstWhy == why) return false;", "  if (false && d.rstCount >= DIAG_RST_MAX && d.rstWhy == why) return false;", "B a reset loop's writes stop"),
- ("diag", DGR, "#define DIAG_RST_MAX 15", "#define DIAG_RST_MAX 255", "B the reset loop's stop is 15, not 255"),
+ ("diag", DGR, "#define DIAG_RST_MAX 15", "#define DIAG_RST_MAX 254", "B the reset loop's stop is 15, not 254"),
  ("diag", DGR, "  if (d.rstCount < DIAG_RST_MAX) d.rstCount++;", "", "B every reset counted"),
  ("diag", INO, "                    : resetRun ? DR_RESET_LOW : DR_TWO_WAKES;", "                    : DR_TWO_WAKES;", "B a reset's low reading is RESET, not 2WAKE"),
  ("diag", INO, "      uint8_t route = resting == RESTING_BROWNOUT ? DR_BROWNOUT", "      uint8_t route = false ? DR_BROWNOUT", "B a brownout's rest is BRWN"),
