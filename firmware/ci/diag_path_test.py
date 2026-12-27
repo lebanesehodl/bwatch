@@ -269,7 +269,7 @@ int main() {
   { wipe(); Watch w; int dw = 0;
     for (int i = 0; i < 400; i++) dw += run(w, ESP_RST_POWERON, B0, true, -1).diagW;
     std::snprintf(l, sizeof l, "400 power-on resets: %d writes, then none (count %u)", dw, rec().rstCount);
-    check(dw == DIAG_RST_MAX && rec().rstCount == DIAG_RST_MAX && rec().rstWhy == ESP_RST_POWERON, l);
+    check(dw == 15 && rec().rstCount == 15 && rec().rstWhy == ESP_RST_POWERON, l);   // A: tight, not 255
     check(run(w, ESP_RST_TASK_WDT, B0, true, -1).diagW == 1 && rec().rstWhy == ESP_RST_TASK_WDT,
           "...a new reason is still written"); }
   // no record yet, an unreadable one
