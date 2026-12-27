@@ -216,7 +216,9 @@ struct Watch {
   void loadPrefs() { if (prefsLoaded) return; prefsLoaded = true; offlineOn = loadOffline(); }
   int chargeState() { return charge; }
   // LOW (battery_gauge.h): over on the cable, which the dock always is
-  bool tipHeardRun = false, feeHeardRun = false; bool lowJudgesFresh() { return false; }
+  bool tipHeardRun = false, feeHeardRun = false, battLow = false; uint8_t lowTail = 0;
+  enum { LT_FEE = 4, LT_TIP = 8 };
+  bool lowFeeOk() { return true; } bool lowTipOk() { return true; }   // after LOW's answers: charge_path, offline_path
   float batteryVolts() { return 4.1f; } float getBatteryVoltage() { return 4.1f; } float batteryPct() { return 0.9f; }
   void partialRefresh() {} void displayFull() {} void offIfFull() {}
   void saveNetwork(String, String) {} void rememberAp() {}

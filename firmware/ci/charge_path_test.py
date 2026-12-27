@@ -61,7 +61,7 @@ names = ["  int chargeState() {", "  static float median5(float *s) {", "  float
          "  bool battLowNow() {", "  void lowEnds(const char *why) {",
          "  void lowTick(float v, bool fresh) {", "  void drawBattery(int x, int y, bool mark = true) {",
          "  int16_t restBattNow() {", "  void batteryAfterReset() {", "  uint8_t profileNow() {",
-         "  uint8_t profileFor(uint8_t tail) {", "  bool lowJudgesFresh() {", "  uint32_t fetchFloorMin() {",
+         "  uint8_t profileFor(uint8_t tail) {", "  bool lowFeeOk() {", "  bool lowTipOk() {", "  uint32_t fetchFloorMin() {",
          "  uint32_t walletEveryMin() {", "  long staleAfter() {"]
 got = {n: extract(n) for n in names}
 missing = [n.strip() for n, b in got.items() if b is None]
@@ -77,8 +77,8 @@ _b = src.index("    drawWalker(80, 156);", _a)
 methods += "\n  // JOE's battery word, from drawJoeFace()\n  void joeBattery() {\n" + src[_a:_b] + "  }\n"
 # the profile enum and the lowAfterReset member, as the sketch has them
 methods = ("  enum { BATT_LIVE = 0, BATT_BALANCED = 1, BATT_SAVER = 2 };\n" +
-           re.search(r"  enum \{ LT_FETCH = 1, LT_WALLET = 2 \};", src).group(0) + "\n" +
-           "  bool lowAfterReset = false;\n" + methods)
+           re.search(r"  enum \{ LT_FETCH = 1, LT_WALLET = 2, LT_FEE = 4, LT_TIP = 8 \};\n  static const uint8_t LT_SCHED = [^;]*;", src).group(0) + "\n" +
+           "  bool lowAfterReset = false, tipHeardRun = false, feeHeardRun = false;\n" + methods)
 
 pre = r'''
 #include <cmath>
@@ -327,7 +327,9 @@ static void low() {
   check(statReads == 0, "GPIO10 never read by LOW");
 }
 
-static const uint8_t Watch_LT_FETCH = W::LT_FETCH, Watch_LT_WALLET = W::LT_WALLET;
+static const uint8_t Watch_LT_FETCH = W::LT_FETCH, Watch_LT_WALLET = W::LT_WALLET,
+                     Watch_LT_FEE = W::LT_FEE, Watch_LT_TIP = W::LT_TIP;
+static const uint8_t Watch_LT_FEEDS = Watch_LT_FEE | Watch_LT_TIP;
 static void saver() {
   char what[160];
   for (uint8_t p : { 0, 1, 2 }) {
@@ -346,29 +348,35 @@ static void saver() {
     uint32_t f2 = w.fetchFloorMin(), w2 = w.walletEveryMin(); long s2 = w.staleAfter();
     snprintf(what, sizeof what, "profile %u, LOW over: Saver's 60 / 120 / 65 until each runs (got %u, %u, %ld)",
              p, f2, w2, s2);
-    check(!battLow && lowTail == (Watch_LT_FETCH | Watch_LT_WALLET) && f2 == 60 && w2 == 120 && s2 == 65 &&
-          w.profileNow() == p && w.lowJudgesFresh(), what);
+    check(!battLow && lowTail == (Watch_LT_FETCH | Watch_LT_WALLET | Watch_LT_FEEDS) && f2 == 60 && w2 == 120 &&
+          s2 == 65 && w.profileNow() == p && !w.lowFeeOk() && !w.lowTipOk(), what);
     check(nextTryWake == 0 && !forceFetch && !fetchPending, "LOW over: nothing held back, nothing asked for");
     lowTail &= (uint8_t)~Watch_LT_FETCH;            // the fetch ran (maybeFetch)
     snprintf(what, sizeof what, "profile %u, the tail's fetch: its own floor %u and stale %ld again, the wallet still 120",
              p, w.fetchFloorMin(), w.staleAfter());
-    check(w.fetchFloorMin() == f0 && w.staleAfter() == s0 && w.walletEveryMin() == 120 && !w.lowJudgesFresh(), what);
+    check(w.fetchFloorMin() == f0 && w.staleAfter() == s0 && w.walletEveryMin() == 120 && !w.lowFeeOk(), what);
     lowTail &= (uint8_t)~Watch_LT_WALLET;           // the sweep ran (fetchWallet)
     check(w.walletEveryMin() == w0, "the tail's sweep: its own wallet gap again");
   }
   // LOW starting during a tail: LOW is Saver itself, the tail is dropped
   reset(); lowTail = 3; cellV = 3.30f;
   for (int i = 0; i < 3; i++) { nextMinute(); wakeTick(); }
-  check(battLow && lowTail == 0, "LOW during a tail: the tail dropped (LOW is Saver)");
+  check(battLow && lowTail == Watch_LT_FEEDS, "LOW during a tail: the tail dropped (LOW is Saver), the feeds unanswered");
+  // in LOW only this run's answer counts; after it, one since
+  w.feeHeardRun = true;
+  bool inLow = w.lowFeeOk() && !w.lowTipOk();
+  w.feeHeardRun = false;
+  check(inLow && !w.lowFeeOk(), "LOW: a fee judges only on this run's answer, the tip apart");
   // on the cable: LOW and its tail over, the dock's pace and the saved profile
-  reset(); battProfile = 0; battLow = true; lowTail = 3; usbIn = true;
-  check(w.profileNow() == 0 && w.fetchFloorMin() == 0 && w.walletEveryMin() == WALLET_EVERY_MIN && lowTail == 0 &&
-        !w.lowJudgesFresh(), "on the cable LOW and its tail are over: the saved profile");
+  reset(); battProfile = 0; battLow = true; lowTail = 3 | Watch_LT_FEEDS; usbIn = true;
+  check(w.profileNow() == 0 && w.fetchFloorMin() == 0 && w.walletEveryMin() == WALLET_EVERY_MIN &&
+        lowTail == Watch_LT_FEEDS && !w.lowFeeOk() && !w.lowTipOk(),
+        "on the cable LOW and its tail are over: the saved profile; the feeds wait for their answers");
   // the tail alone (LOW already over), then the cable: the tail ends too
   reset(); battProfile = 0; battLow = false; lowTail = 3; usbIn = false;
-  bool tailOnCell = w.fetchFloorMin() == 60 && w.lowJudgesFresh();
+  bool tailOnCell = w.fetchFloorMin() == 60 && w.lowFeeOk();
   usbIn = true;
-  check(tailOnCell && w.chargeState() == CS_USB && lowTail == 0 && w.fetchFloorMin() == 0 && !w.lowJudgesFresh(),
+  check(tailOnCell && w.chargeState() == CS_USB && lowTail == 0 && w.fetchFloorMin() == 0 && w.lowFeeOk(),
         "LOW's tail, then the cable: the tail over at once (the cable's own rules)");
   w.inDocked = true;
   check(w.fetchFloorMin() == 0 && w.walletEveryMin() == WALLET_EVERY_MIN, "docked: the dock's own pace");

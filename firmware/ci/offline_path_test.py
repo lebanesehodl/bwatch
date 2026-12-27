@@ -232,10 +232,10 @@ methods = "\n".join(body(s) for s in [
     # LOW as Saver (battery_gauge.h): the profile in effect, its tail, and the gate
     "  uint8_t profileNow() {", "  uint8_t profileFor(uint8_t tail) {", "  uint32_t fetchFloorMin() {",
     "  uint32_t walletEveryMin() {", "  long staleAfter() {", "  bool battLowNow() {",
-    "  bool lowJudgesFresh() {", "  void lowEnds(const char *why) {", "  void lowTick(float v, bool fresh) {"])
+    "  bool lowFeeOk() {", "  bool lowTipOk() {", "  void lowEnds(const char *why) {", "  void lowTick(float v, bool fresh) {"])
 methods = re.search(r"  static const int N_SUPMS = \d+;", src).group(0) + "\n" + methods   # the sketch's own
 methods = re.search(r"  enum \{ BATT_LIVE = 0, BATT_BALANCED = 1, BATT_SAVER = 2 \};", src).group(0) + "\n" + \
-          re.search(r"  enum \{ LT_FETCH = 1, LT_WALLET = 2 \};", src).group(0) + "\n" + methods
+          re.search(r"  enum \{ LT_FETCH = 1, LT_WALLET = 2, LT_FEE = 4, LT_TIP = 8 \};\n  static const uint8_t LT_SCHED = [^;]*;", src).group(0) + "\n" + methods
 # the wallet's arming, from drawFaceBody unchanged
 _arm = re.search(r"    walletScanArmed = !inWalletScan[^;]*;", src)
 methods += "\n  void armWallet(bool timerWake) {\n" + (_arm.group(0) if _arm else "    walletScanArmed = false; // NOT FOUND") + "\n  }\n"
@@ -886,7 +886,8 @@ int main() {
     check(f1 == f0 && w.fetches == f0 + 1, "LOW over: no catch-up, the fetch Saver planned (+60)");
     int f2 = w.fetches;
     for (int m = 0; m < 15; m++) wake(w);
-    check(w.fetches == f2 + 1 && w.lowTail == Watch::LT_WALLET, "then Live's own 15 min again; the wallet's tail waits for its sweep");
+    check(w.fetches == f2 + 1 && (w.lowTail & Watch::LT_SCHED) == Watch::LT_WALLET,
+          "then Live's own 15 min again; the wallet's tail waits for its sweep");
   }
   // 2. the wallet: 70 minutes old is not due under Saver, and stays so when LOW ends
   { flash(-1); Watch w; w.dispMode = M_WALT; w.lastWalletMin = w.wakeMin - 70; lowIn(w);
@@ -924,6 +925,71 @@ int main() {
                     c.wantBlock ? "fire" : "quiet", fee, block, conf);
       check(fee == c.wantFee && block == c.wantBlock && conf == c.wantBlock, l);
     }
+  // after LOW: a tail try that failed or brought a price alone frees nothing, on that
+  // wake or the next; each feed's own answer frees its own alarms (A's probe of f4659d7)
+  for (int priceOnly = 0; priceOnly <= 1; priceOnly++) {
+    flash(-1); Watch w; netThere = priceOnly; wifiStatus = WL_IDLE;
+    w.answersPrice = priceOnly; w.answersFee = false; w.answersTip = false;
+    w.fastFee = 1; w.feeAlarm = 2; w.feeArmed = true; w.alarmHeight = w.blockHeight; w.tipStep = 1;
+    w.lastFetchMin = w.wakeMin - 100; lowIn(w); lowOut(w);
+    wake(w);                                              // the tail's try
+    bool tried = w.fetches == 1 && !(w.lowTail & Watch::LT_FETCH);
+    for (int m = 0; m < 30; m++) wake(w);                 // and wakes after it, Live's fetches with them
+    bool quiet = w.cards[EV_FEE] == 0 && w.cards[EV_BLOCK] == 0 &&
+                 (w.lowTail & (Watch::LT_FEE | Watch::LT_TIP)) == (Watch::LT_FEE | Watch::LT_TIP);
+    std::snprintf(l, sizeof l, "after LOW, the tail's try %s: nothing judged for 30 wakes (%d fetches)",
+                  priceOnly ? "a price only" : "failed", w.fetches);
+    check(tried && quiet && w.fetches >= 2, l);
+    netThere = true; w.answersPrice = true; w.answersFee = true; w.feeNow = 1;
+    { int f = w.fetches; for (int m = 0; m < 70 && w.fetches == f; m++) wake(w); }   // the backoff's next try
+    bool feeFree = w.cards[EV_FEE] == 1 && w.cards[EV_BLOCK] == 0 && !(w.lowTail & Watch::LT_FEE) && (w.lowTail & Watch::LT_TIP);
+    w.answersTip = true;
+    { int f = w.fetches; for (int m = 0; m < 70 && w.fetches == f; m++) wake(w); }
+    std::snprintf(l, sizeof l, "after LOW (%s): a fee answer frees the fee alarm alone, a tip the block alarm",
+                  priceOnly ? "price only" : "failed");
+    check(feeFree && w.cards[EV_BLOCK] == 1 && w.lowTail == Watch::LT_WALLET, l);   // the wallet's waits for its sweep
+  }
+  // a fee answered during LOW frees nothing after it: a newly set alarm waits for a fee since
+  { flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true; w.answersFee = true; w.feeNow = 1;
+    w.lastFetchMin = w.wakeMin - 100; lowIn(w);
+    wake(w);                                              // a fee in LOW, no alarm set
+    bool heard = w.fetches == 1 && w.fastFee == 1;
+    w.feeAlarm = 2; w.feeArmed = true;                    // the alarm set after it
+    lowOut(w); netThere = false; w.answersFee = false;
+    w.lastFetchMin = w.wakeMin - 100;
+    for (int m = 0; m < 30; m++) wake(w);
+    check(heard && w.cards[EV_FEE] == 0 && (w.lowTail & Watch::LT_FEE),
+          "a fee answered in LOW, the alarm set later: after LOW it waits for a fee answered since");
+  }
+  // LOW held without its marks (A's probe sets battLow alone): a LOW wake marks the feeds
+  { flash(-1); Watch w; netThere = false; wifiStatus = WL_IDLE; w.answersPrice = false;
+    w.battLow = true; w.lowUpWakes = 2; w.lowTail = 0;
+    w.fastFee = 1; w.feeAlarm = 2; w.feeArmed = true; w.alarmHeight = w.blockHeight;
+    w.lastFetchMin = w.wakeMin - 100; w.lowTick(3.60f, true);
+    wake(w); wake(w);
+    check(!w.battLow && w.cards[EV_FEE] == 0 && w.cards[EV_BLOCK] == 0 &&
+          (w.lowTail & (Watch::LT_FEE | Watch::LT_TIP)) == (Watch::LT_FEE | Watch::LT_TIP),
+          "LOW held alone, then over: its last wake marked the feeds, nothing cached judged");
+  }
+  // a cached height raises no moment in LOW or after it, until a tip answers
+  for (int after = 0; after <= 1; after++) {
+    flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true; w.answersTip = false;
+    w.curioSeen = w.blockHeight - 1; w.curious.insert(w.blockHeight);   // a curiosity at the cached height
+    w.lastFetchMin = w.wakeMin - 100; lowIn(w); if (after) lowOut(w);
+    wake(w); wake(w);
+    bool quiet = w.cards[EV_CURIO] == 0 && w.curioSeen == w.blockHeight - 1;
+    w.answersTip = true; w.lastFetchMin = w.wakeMin - 100; wake(w);
+    std::snprintf(l, sizeof l, "%s: a cached curiosity waits for a tip, then shows", after ? "after LOW" : "LOW");
+    check(quiet && w.cards[EV_CURIO] == 1, l);
+  }
+  // and the million, from a cached height
+  { flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true; w.answersTip = false;
+    w.blockHeight = 1000000; w.curioSeen = w.blockHeight; w.lastFetchMin = w.wakeMin - 100; lowIn(w);
+    wake(w);
+    bool quiet = !w.sawMillion;
+    w.answersTip = true; w.lastFetchMin = w.wakeMin - 100; wake(w);
+    check(quiet && w.sawMillion, "LOW: the million waits for a tip, then shows");
+  }
   // the ages wait for a tip in LOW, and are not lost
   { flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true; w.answersTip = false;
     w.pplMile[WATCH_WHO] = 100000; w.watchAgeNow = 200000;                // a milestone reached
@@ -932,6 +998,14 @@ int main() {
     bool quiet = w.cards[EV_AGE] == 0 && w.pplMile[WATCH_WHO] == 100000;
     w.answersTip = true; w.lastFetchMin = w.wakeMin - 100; wake(w);
     check(quiet && w.cards[EV_AGE] == 1, "LOW: the watch's age waits for a tip, then shows (not marked away)");
+  }
+  { flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true; w.answersTip = false;
+    w.pplMile[WATCH_WHO] = 100000; w.watchAgeNow = 200000;
+    w.lastFetchMin = w.wakeMin - 100; lowIn(w); lowOut(w);
+    for (int m = 0; m < 20; m++) wake(w);
+    bool quiet = w.cards[EV_AGE] == 0 && w.pplMile[WATCH_WHO] == 100000;
+    w.answersTip = true; w.lastFetchMin = w.wakeMin - 100; wake(w);
+    check(quiet && w.cards[EV_AGE] == 1, "after LOW: the age waits for a tip past the tail too, then shows");
   }
   // OFFLINE keeps its own rules whatever LOW does
   { flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true;
