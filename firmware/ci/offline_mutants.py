@@ -23,7 +23,8 @@ bars, LOW, Saver and RTC migration on the sketch's own code),
 gauge = battery_gauge_test.cpp, rest = rest_guard_test.cpp (CHARGE TO
 RESUME), boot = rest_boot_test.py (the library's reset path; it needs the
 pinned Watchy source, from $WATCHY_SRC or build.sh's own download under
-firmware/ci/.build in the current checkout).
+firmware/ci/.build in the current checkout), once = boot_once_test.py
+(the automatic startup block, once per run).
 For the battery's mutants (their reason starts with "B ") a kill must also
 be behavioural: a failed check that ran the code, not only a check of the
 source text. A source-only kill is counted against the run.
@@ -181,6 +182,9 @@ M = [
  ("rest", RST, "    if (!store(RESTING_NO)) return RG_HOLD;       // rule 2", "    store(RESTING_NO);       // rule 2", "B a failed USB clear holds"),
  ("rest", RST, "  if (resting != RESTING_NO) return RG_HOLD;      // rule 4", "  if (false && resting != RESTING_NO) return RG_HOLD;      // rule 4", "B a rest is held quietly (one paint)"),
  ("rest", RST, "  if (resting != RESTING_NO) return RG_HOLD;      // rule 4", "  if (resting != RESTING_NO) { bool f = false; if (readV(f) >= 3.5f) { resting = RESTING_NO; return RG_GO; } return RG_HOLD; }      // rule 4", "B USB only: no rebound exit"),
+ ("once", INO, "    if (!bootBlockDone && esp_reset_reason() != ESP_RST_DEEPSLEEP) {", "    if ((!bootBlockDone || true) && esp_reset_reason() != ESP_RST_DEEPSLEEP) {", "B the startup block once per run"),
+ ("once", INO, "      bootBlockDone = true;\n      panelReset();", "      bootBlockDone = bootBlockDone || false;\n      panelReset();", "B the block marks itself done"),
+ ("once", INO, "    if (!bootBlockDone && esp_reset_reason() != ESP_RST_DEEPSLEEP) {", "    if (!bootBlockDone) {", "B a deep-sleep wake never runs it"),
 ]
 
 
@@ -200,6 +204,8 @@ def run(kind, root):
         c = ["python3", os.path.join(w, "ci/price_dock_test.py"), os.path.join(s, "BitcoinChronograph.ino"), s, t]
     elif kind == "charge":
         c = ["python3", os.path.join(w, "ci/charge_path_test.py"), os.path.join(s, "BitcoinChronograph.ino"), s, t, "c++"]
+    elif kind == "once":
+        c = ["python3", os.path.join(w, "ci/boot_once_test.py"), os.path.join(s, "BitcoinChronograph.ino"), s, t, "c++"]
     elif kind == "boot":
         c = ["python3", os.path.join(w, "ci/rest_boot_test.py"), os.path.join(s, "BitcoinChronograph.ino"), s, WATCHY, t, "c++"]
     elif kind in ("gauge", "rest"):
@@ -245,7 +251,7 @@ for i, why, n in bad: print(f"{i:2} PATTERN MATCHES {n} TIMES: {why}")
 if bad: print(f"{len(bad)} patterns do not match {commit[:7]}: nothing run"); sys.exit(2)
 if not os.path.exists(os.path.join(WATCHY, "Watchy.cpp")):
     print("no Watchy source at", WATCHY, "(set WATCHY_SRC, or run build.sh once): nothing run"); sys.exit(3)
-ctl = {k: run(k, pristine)[0] for k in ("path", "dock", "tag", "unit", "charge", "gauge", "rest", "boot")}
+ctl = {k: run(k, pristine)[0] for k in ("path", "dock", "tag", "unit", "charge", "gauge", "rest", "boot", "once")}
 print("unmutated:", ctl)
 if any(v != "pass" for v in ctl.values()): print("an unmutated control does not pass: nothing run"); sys.exit(3)
 killed, survived, invalid = 0, [], []

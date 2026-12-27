@@ -8981,6 +8981,9 @@ public:
     return restHoldsButtons(resting, chargeState() != 0,
                             [this](uint8_t v) { return storeRest(v); });
   }
+  // The startup block below, once per run. Not RTC: a deep sleep ends the run
+  // and any reset starts a new one, so this is "already done since the reset".
+  bool bootBlockDone = false;
   void drawFaceBody() {
     sanitizeState();
     if (shipMode) {                     // USB in: out of the box. Anything else
@@ -9091,7 +9094,14 @@ public:
     // BITCOIN IS TIME on every true boot (power-on, reflash, crash) —
     // but never on the once-a-minute deep-sleep wake. Reset reason has
     // real semantics; a sticky RTC flag survives too many resets.
-    if (esp_reset_reason() != ESP_RST_DEEPSLEEP) {
+    // Once per run (bootBlockDone): the reason holds for the whole run, so
+    // every later draw of a run that began with a reset (the dock's redraws,
+    // the vigil's, the wallet's re-render after its sweep) replayed all of
+    // this: the panel reset, the FIAT asks, the animation and SYNCING (Bitcoin
+    // at ee9058e; OP's unplug report, Dec 27). The first draw's sync and its
+    // result are untouched; the Start Screen preview (bootSeq) is its own.
+    if (!bootBlockDone && esp_reset_reason() != ESP_RST_DEEPSLEEP) {
+      bootBlockDone = true;
       panelReset();                   // every true boot: registers clean
       // the FIAT faces' data is due on their own slow clocks, which a boot
       // (a reflash, a flat cell) left hours out: ask for it with the first fetch
