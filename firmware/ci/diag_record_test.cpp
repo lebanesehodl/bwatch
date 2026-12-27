@@ -34,8 +34,9 @@ int main() {
     check(w1 && w2 && d.rstWhy == 4 && d.rstCount == 2 && d.rstAt == 200, "resets: the last reason, every one counted");
     int writes = 0;
     for (int i = 0; i < 400; i++) writes += diagNoteReset(d, 4, 300 + i);
-    check(d.rstCount == 255 && writes == 253, "a reset loop: counted to 255, then no more writes");
-    check(diagNoteReset(d, 9, 999) && d.rstWhy == 9 && d.rstCount == 255, "...but a new reason is still written");
+    check(DIAG_RST_MAX == 15 && d.rstCount == DIAG_RST_MAX && writes == DIAG_RST_MAX - 2,
+          "a reset loop: counted to 15, then no more writes");
+    check(diagNoteReset(d, 9, 999) && d.rstWhy == 9 && d.rstCount == DIAG_RST_MAX, "...but a new reason is still written");
     check(!diagNoteReset(d, 9, 1000), "...once"); }
 
   // rests
@@ -67,7 +68,9 @@ int main() {
     diagEnter(d, DR_TWO_WAKES, 8, 4, 1, 0, 3.284f, 3.27f, 3.30f, 9);
     check(line(d, DS_OK) == "RST PANIC x3  REST 2WAKE 3.28V", "a reset and a rest");
     diagEnter(d, DR_BROWNOUT, 9, 0, 0, 0, -1, 0, 0, 9);
-    check(line(d, DS_OK) == "RST PANIC x3  REST BRWN", "a brownout rest: no figure"); }
+    check(line(d, DS_OK) == "RST PANIC x3  REST BRWN", "a brownout rest: no figure");
+    for (int i = 0; i < 40; i++) diagNoteReset(d, 4, 10 + i);
+    check(line(d, DS_OK) == "RST PANIC x15+  REST BRWN", "the count at its stop: x15+"); }
   { size_t worst = 0;                    // every reason, route, count and figure
     for (int r = 0; r <= 11; r++) for (int ro = 0; ro <= 5; ro++) for (int c : {1, 9, 99, 255})
       for (float v : {-1.0f, 3.284f, 9.999f}) {

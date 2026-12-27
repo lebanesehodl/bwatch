@@ -4,7 +4,7 @@ check, run by build.sh.
 
 drawFaceBody()'s out-of-charge check block, loadRest(), storeRest(),
 restStopsPress() and the diagnostics' members (diagLoad, diagSave,
-diagSerial, diagOnReset, diagAfterCheck, diagAfterClear) are taken from
+diagSerial, diagAfterCheck, diagAfterClear) are taken from
 BitcoinChronograph.ino unchanged and run against an NVS fake that keeps the
 u8 rest marker and blobs apart, counts every write by key, and can fail blob
 reads and writes. A deep-sleep wake keeps RTC memory (resting, restLowWakes);
@@ -72,11 +72,14 @@ chk = block_at(src, a + 1) if a > 0 else "{}"
 dac = chk.find("diagAfterCheck(g, dRun, dRest, dLow, wakeV, wakeFresh);")
 static(dac > chk.find("restGuard(") > 0 and dac < chk.find("restingScreen();") and dac < chk.find("restSleep();"),
        "source: the diagnostics follow the guard, before the paint and the sleep")
-static(chk.find("diagOnReset(why);") > chk.find("restKept = ") > 0,
-       "source: a reset run notes its reason, after reading the rest marker")
+static(chk.find("if (restRun != RUN_WAKE) diagResetWhy = (uint8_t)why;") > chk.find("restKept = ") > 0,
+       "source: a reset run notes its reason, with no I/O, after reading the rest marker")
+before = chk[:chk.find("int g = restGuard(")]
+static(all(x not in before for x in ("diagLoad", "diagSave", "diagAfter", "diagSerial", "nvs_get_blob", "rtcNow")),
+       "source: nothing of the diagnostics reads, writes or asks the clock before the check's reading")
 # nothing the diagnostics hold is read into a decision: only their own calls in the check
-bare = chk.replace("diagAfterCheck(", "").replace("diagOnReset(", "")
-for name in ("diag.", "diagSt", "diagResetDue", "cellLo", "cellHi"):
+bare = chk.replace("diagAfterCheck(", "").replace("diagResetWhy = (uint8_t)why", "")
+for name in ("diag.", "diagSt", "diagResetWhy", "cellLo", "cellHi"):
     static(name not in bare, "source: the check reads nothing of the diagnostics (%s)" % name)
 members = src[src.find("  DiagRec diag = diagFresh();"):src.find("  void diagLoad() {")]
 static(members.count(";") == 4 and "RTC_DATA_ATTR" not in members and "static" not in members,
@@ -84,7 +87,6 @@ static(members.count(";") == 4 and "RTC_DATA_ATTR" not in members and "static" n
 fns = "\n".join(method(s) for s in [
     "  uint8_t loadRest() {", "  bool storeRest(uint8_t v) {", "  bool restStopsPress() {",
     "  void diagLoad() {", "  void diagSave() {", "  void diagSerial(const char *what) {",
-    "  void diagOnReset(int why) {",
     "  void diagAfterCheck(int g, uint8_t run0, uint8_t rest0, uint8_t low0, float v, bool fresh) {",
     "  void diagAfterClear() {"])
 cv = method("  bool cellVolts(float &v) {")
@@ -109,19 +111,21 @@ enum nvs_open_mode_t { NVS_READONLY, NVS_READWRITE };
 // flash: the u8 marker and the blob apart, writes counted by key
 static std::map<std::string, std::vector<uint8_t>> nv;
 static std::map<std::string, int> writes;
+static std::string ev;                         // the order of the run's I/O
+static uint32_t clk() { ev += "clock;"; return 1798000000u; }
 static bool nsThere = true, blobGetFails = false, blobSetFails = false;
 esp_err_t nvs_open(const char *, nvs_open_mode_t m, nvs_handle_t *h) {
   *h = 1; if (!nsThere && m == NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND; nsThere = true; return ESP_OK; }
 esp_err_t nvs_get_u8(nvs_handle_t, const char *k, uint8_t *v) {
-  auto i = nv.find(k); if (i == nv.end()) return ESP_ERR_NVS_NOT_FOUND; *v = i->second[0]; return ESP_OK; }
+  ev += "u8-read;"; auto i = nv.find(k); if (i == nv.end()) return ESP_ERR_NVS_NOT_FOUND; *v = i->second[0]; return ESP_OK; }
 esp_err_t nvs_set_u8(nvs_handle_t, const char *k, uint8_t v) { nv[k] = {v}; writes[k]++; return ESP_OK; }
 esp_err_t nvs_get_blob(nvs_handle_t, const char *k, void *out, size_t *n) {
-  if (blobGetFails) return ESP_FAIL;
+  ev += "blob-read;"; if (blobGetFails) return ESP_FAIL;
   auto i = nv.find(k); if (i == nv.end()) return ESP_ERR_NVS_NOT_FOUND;
   if (*n < i->second.size()) return ESP_FAIL;
   memcpy(out, i->second.data(), i->second.size()); *n = i->second.size(); return ESP_OK; }
 esp_err_t nvs_set_blob(nvs_handle_t, const char *k, const void *p, size_t n) {
-  writes[k]++; if (blobSetFails) return ESP_FAIL;
+  ev += "blob-write;"; writes[k]++; if (blobSetFails) return ESP_FAIL;
   nv[k] = std::vector<uint8_t>((const uint8_t *)p, (const uint8_t *)p + n); return ESP_OK; }
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 void nvs_close(nvs_handle_t) {}
@@ -149,14 +153,14 @@ struct Watch {
   float cellNow(bool *f = nullptr) {             // the wake's reading: cellVolts' median and extremes
     if (f) *f = false;
     if (sUsb || !(sV > 0.5f)) return -1;
-    if (!sampled) { sampled = true; cellLo = sLo; cellHi = sHi; if (f) *f = true; }
+    if (!sampled) { sampled = true; ev += "adc;"; cellLo = sLo; cellHi = sHi; if (f) *f = true; }
     return sV;
   }
   void batteryAfterReset() { restLowWakes = 0; }
   void lowTick(float, bool) {}
   void restingScreen() { paints++; }
   void restSleep() { sleeps++; throw Sleep(); }
-  uint32_t rtcNow() { return sClock; }
+  uint32_t rtcNow() { clk(); return sClock; }
 '''
 cpp += members + fns + "\n  void check() " + chk + r'''
 };
@@ -175,7 +179,7 @@ static Out run(Watch &w, esp_reset_reason_t why, esp_sleep_wakeup_cause_t wake, 
                float lo = 0, float hi = 0) {
   Watch n;
   if (why == ESP_RST_DEEPSLEEP) { n.resting = w.resting; n.restLowWakes = w.restLowWakes; }
-  w = n; sWhy = why; sWake = wake; sUsb = usb; sV = v; sLo = lo; sHi = hi; sClock += 60;
+  w = n; sWhy = why; sWake = wake; sUsb = usb; sV = v; sLo = lo; sHi = hi; sClock += 60; ev.clear();
   int p0 = paints, r0 = writes[REST_KEY], d0 = writes[DIAG_KEY]; bool slept = false;
   try { w.check(); } catch (Sleep &) { slept = true; }
   return { slept, paints - p0, writes[REST_KEY] - r0, writes[DIAG_KEY] - d0 };
@@ -220,7 +224,7 @@ int main() {
           "...BRWN, no reading (none was taken), the reset BRWN x1");
     for (int i = 0; i < 3; i++) run(w, ESP_RST_BROWNOUT, B0, false, 3.9f);
     d = rec();
-    check(d.rstCount == 4 && d.route == DR_BROWNOUT && d.restCount == 1 && d.open == 1,
+    check(d.rstCount == 4 && d.route == DR_BROWNOUT && d.restCount == 1 && d.open == 1 && DIAG_RST_MAX > 5,
           "three more brownouts, held from flash: counted, the first entry kept, no new rest");
     run(w, ESP_RST_POWERON, B0, true, -1);
     d = rec();
@@ -252,11 +256,20 @@ int main() {
           writes[DIAG_KEY] == d0 + 1, "USB on a press ends it: one write, closed, the entry kept");
     sUsb = false; d0 = writes[DIAG_KEY];
     check(!w.restStopsPress() && writes[DIAG_KEY] == d0, "a press with no rest: no write"); }
+  // the run's I/O in order: the diagnostics only after the check's reading
+  { wipe(); Watch w; run(w, ESP_RST_POWERON, B0, false, 3.9f);
+    std::string a = ev;
+    run(w, ESP_RST_PANIC, B0, false, 3.2f, 3.1f, 3.3f);
+    std::string b = ev;
+    std::snprintf(l, sizeof l, "a reset run: the marker, the reading, then the record (%s | %s)", a.c_str(), b.c_str());
+    check(a == "u8-read;adc;blob-read;clock;blob-write;" &&
+          b.find("u8-read;adc;blob-read;clock;") == 0 && b.find("blob-write;") != std::string::npos &&
+          b.find("blob-write;") > b.find("adc;"), l); }
   // a reset loop: bounded
   { wipe(); Watch w; int dw = 0;
     for (int i = 0; i < 400; i++) dw += run(w, ESP_RST_POWERON, B0, true, -1).diagW;
     std::snprintf(l, sizeof l, "400 power-on resets: %d writes, then none (count %u)", dw, rec().rstCount);
-    check(dw == 255 && rec().rstCount == 255 && rec().rstWhy == ESP_RST_POWERON, l);
+    check(dw == DIAG_RST_MAX && rec().rstCount == DIAG_RST_MAX && rec().rstWhy == ESP_RST_POWERON, l);
     check(run(w, ESP_RST_TASK_WDT, B0, true, -1).diagW == 1 && rec().rstWhy == ESP_RST_TASK_WDT,
           "...a new reason is still written"); }
   // no record yet, an unreadable one

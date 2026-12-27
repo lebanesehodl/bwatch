@@ -36,7 +36,7 @@ struct DiagRec {          // 28 bytes; stored as one blob, as is
   uint8_t ver;            // DIAG_VER
   uint8_t rstWhy;         // the last reset that was not a deep-sleep wake:
                           // esp_reset_reason() (IDF v4.4: 0-10)
-  uint8_t rstCount;       // resets recorded, saturating at 255
+  uint8_t rstCount;       // resets recorded, stopping at DIAG_RST_MAX
   uint8_t route;          // DR_*: how the last CHARGE TO RESUME began
   uint8_t why;            // at that entry: esp_reset_reason()
   uint8_t wake;           //   esp_sleep_get_wakeup_cause()
@@ -62,12 +62,14 @@ static inline uint8_t diagFrom(DiagRec &d, bool ok, bool notFound, size_t n) {
 }
 
 // A run that began with a reset. True when the record changed (a write is
-// due): a reset loop writes at most 255 times for one reason, then only when
-// the reason changes.
+// due): the count stops at DIAG_RST_MAX ("x15+"), and from there a reset loop
+// writes only when the reason changes, so it writes at most DIAG_RST_MAX times
+// for one reason (A, Dec 27: tighter than 255).
+#define DIAG_RST_MAX 15
 static inline bool diagNoteReset(DiagRec &d, uint8_t why, uint32_t at) {
-  if (d.rstCount == 255 && d.rstWhy == why) return false;
+  if (d.rstCount >= DIAG_RST_MAX && d.rstWhy == why) return false;
   d.rstWhy = why;
-  if (d.rstCount < 255) d.rstCount++;
+  if (d.rstCount < DIAG_RST_MAX) d.rstCount++;
   d.rstAt = at;
   return true;
 }
@@ -125,7 +127,8 @@ static inline void diagLine(char *out, size_t n, const DiagRec &d, uint8_t st) {
   if (st == DS_UNKNOWN || st == DS_UNREAD) { snprintf(out, n, "DIAG UNKNOWN"); return; }
   if (st == DS_FAILED) { snprintf(out, n, "DIAG WRITE FAILED"); return; }
   char r[16], s[18];
-  if (d.rstCount) snprintf(r, sizeof r, "RST %s x%u", diagResetName(d.rstWhy), (unsigned)d.rstCount);
+  if (d.rstCount) snprintf(r, sizeof r, "RST %s x%u%s", diagResetName(d.rstWhy), (unsigned)d.rstCount,
+                           d.rstCount >= DIAG_RST_MAX ? "+" : "");
   else snprintf(r, sizeof r, "RST --");
   if (d.route == DR_NONE) snprintf(s, sizeof s, "REST --");
   else if (d.vMed) snprintf(s, sizeof s, "REST %s %.2fV", diagRouteName(d.route), d.vMed / 1000.0);

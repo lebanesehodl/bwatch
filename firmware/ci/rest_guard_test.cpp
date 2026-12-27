@@ -598,7 +598,7 @@ static void callSite(const char *ino) {
                   ":why==ESP_RST_BROWNOUT?RUN_BROWNOUT:RUN_BOOT;"
                   "restKept=restRun==RUN_WAKE?(uint8_t)KEPT_NONE:loadRest();"
                   "if(restRun!=RUN_WAKE)batteryAfterReset();"
-                  "if(restRun!=RUN_WAKE)diagOnReset(why);}floatwakeV=-1;boolwakeFresh=false;"
+                  "if(restRun!=RUN_WAKE)diagResetWhy=(uint8_t)why;}floatwakeV=-1;boolwakeFresh=false;"
                   "constuint8_tdRun=restRun,dRest=resting,dLow=restLowWakes;intg=",
           "source: the run and flash's answer are read once per run, only after a reset "
           "(the diagnostics note it, diag_path_test.py)");

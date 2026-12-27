@@ -8975,7 +8975,7 @@ public:
   // write returns. Its own key, its own commit, after rest1's.
   DiagRec diag = diagFresh();
   uint8_t diagSt = DS_UNREAD;
-  bool diagResetDue = false;            // this reset run's note, not yet written
+  uint8_t diagResetWhy = 0;             // this run's reset reason, noted with no I/O
   float cellLo = 0, cellHi = 0;         // the last sample's lowest and highest of five
   void diagLoad() {
     nvs_handle_t h;
@@ -9011,16 +9011,15 @@ public:
                   (unsigned)diag.vLo, (unsigned)diag.vHi, (unsigned)diag.restCount,
                   (unsigned long)diag.restAt, diag.open ? "open" : "closed");
   }
-  // a run that began with a reset (the check's first): noted, written after it
-  void diagOnReset(int why) {
-    diagLoad();
-    diagResetDue = diagNoteReset(diag, (uint8_t)why, rtcNow());
-  }
-  // after every check, with what it was given and decided (rest_guard.h)
+  // after every check, with what it was given and decided (rest_guard.h).
+  // Every read and write of the record happens here, after the check's own
+  // reading: nothing of the diagnostics runs before the ADC sample the check
+  // judges, so its timing is the same as without them (A, Dec 27). A run that
+  // began with a reset is its first check (restGuard uses the run up).
   void diagAfterCheck(int g, uint8_t run0, uint8_t rest0, uint8_t low0, float v, bool fresh) {
-    bool due = diagResetDue;
-    diagResetDue = false;
     const bool resetRun = run0 != RUN_WAKE;
+    bool due = false;
+    if (resetRun) { diagLoad(); due = diagNoteReset(diag, diagResetWhy, rtcNow()); }
     const bool wasResting = rest0 != RESTING_NO || (resetRun && restKept != KEPT_NONE);
     if (g == RG_PAINT) {                       // a rest began in this check
       if (diagSt == DS_UNREAD) diagLoad();
@@ -9089,7 +9088,7 @@ public:
                 : why == ESP_RST_BROWNOUT  ? RUN_BROWNOUT : RUN_BOOT;
         restKept = restRun == RUN_WAKE ? (uint8_t)KEPT_NONE : loadRest();
         if (restRun != RUN_WAKE) batteryAfterReset();   // its RTC state, afresh
-        if (restRun != RUN_WAKE) diagOnReset(why);       // diagnostics: noted
+        if (restRun != RUN_WAKE) diagResetWhy = (uint8_t)why;   // diagnostics: noted, no I/O
       }
       float wakeV = -1; bool wakeFresh = false;  // the reading, if it took one
       const uint8_t dRun = restRun, dRest = resting, dLow = restLowWakes;   // for the diagnostics
