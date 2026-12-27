@@ -180,6 +180,7 @@ struct Watch {
   // RTC memory
   uint8_t resting = RESTING_NO, restLowWakes = 0, tempMode = TEMP_OK;
   bool lowAfterReset = false;        // the run's (LOW, battery_gauge.h)
+  void batteryAfterReset() { restLowWakes = 0; lowAfterReset = true; }
   bool paintedDark = false, shipMode = false;
   int guiState = WATCHFACE_STATE, menuLevel = 0, menuIndex = 0, restState = REST_NONE;
   int evQueue = 0, evShown = 0, dispMode = 0, walletView = 0;

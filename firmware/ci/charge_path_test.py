@@ -60,7 +60,8 @@ names = ["  int chargeState() {", "  static float median5(float *s) {", "  float
          "  bool cellVolts(float &v) {", "  float cellNow(bool *fresh = nullptr) {",
          "  bool battLowNow() {", "  void lowEnds(const char *why) {",
          "  void lowTick(float v, bool fresh) {", "  void drawBattery(int x, int y) {",
-         "  int16_t restBattNow() {", "  uint8_t profileNow() {", "  uint32_t fetchFloorMin() {",
+         "  int16_t restBattNow() {", "  void batteryAfterReset() {", "  uint8_t profileNow() {",
+         "  uint32_t fetchFloorMin() {",
          "  uint32_t walletEveryMin() {", "  long staleAfter() {"]
 got = {n: extract(n) for n in names}
 missing = [n.strip() for n, b in got.items() if b is None]
@@ -133,6 +134,7 @@ struct DisplayT {
 // RTC memory
 static bool battLow; static uint8_t lowDownWakes, lowUpWakes;
 static float battRaw; static uint32_t battMin;
+static uint8_t restLowWakes; static int16_t restBattShown;
 static float minVoltSeen; static uint32_t minVoltWake; static uint8_t minVoltFlags;
 static uint32_t wakeMin, lastFetchMin, nextTryWake;
 static bool travelActive, forceFetch, fetchPending;
@@ -385,8 +387,45 @@ static void restFace() {
         "rest face: redraws when the bars, LOW or the cable change, not for a reading within a bar");
 }
 
+// An update from #70 with RTC RAM kept and the magic still 0161 (the layout
+// guard's own premise: RTC survives a reflash): the reused slots hold #70's
+// values under their old meanings. The first run is a reset run, and
+// batteryAfterReset() starts the battery's state again before anything reads
+// it. Seeded with what a #70 watch can hold.
+static void migration() {
+  char what[200];
+  struct Legacy { const char *name; float bfv; uint32_t chgFromT; bool chgLearned; uint8_t runStartPct, runProf;
+                  int16_t restHrs; uint8_t coldLow; };
+  const Legacy L[] = {
+    { "calibrated, on the cable, learned",  3.92f, 1797580800u - 600, true,  87, 2, 40, 1 },
+    { "uncalibrated, off the cable",        4.20f, 0,                  false, 255, 0, -2, 0 },  // runStartPct -1
+    { "the minute key colliding",           3.92f, 1797580800u / 60,   true,  2,  2, 12, 1 },  // chgFromT == a minute
+  };
+  for (const Legacy &g : L)
+    for (float v : { 3.70f, 3.45f, 3.20f }) {
+      reset(); nextMinute();
+      battRaw = g.bfv; battMin = g.chgFromT == 1797580800u / 60 ? nowS / 60 : g.chgFromT;
+      battLow = g.chgLearned; lowDownWakes = g.runStartPct; lowUpWakes = g.runProf;
+      restBattShown = g.restHrs; restLowWakes = g.coldLow;
+      cellV = v;
+      w.batteryAfterReset();
+      bool clean = battRaw < 0 && battMin == 0 && !battLow && lowDownWakes == 0 && lowUpWakes == 0 &&
+                   restLowWakes == 0 && restBattShown == -2 && w.lowAfterReset;
+      wakeTick();                                       // the reset run's first draw
+      Glyph gl = glyph();
+      bool wantLow = v < BATT_LOW_OK_V;
+      int wantBars = battBars(v);
+      snprintf(what, sizeof what, "update from #70 (%s), first draw at %.2f V: state afresh, the reading taken (%.2f), "
+               "LOW %s, %d bars", g.name, v, battRaw, wantLow ? "at once" : "off", wantBars);
+      check(clean && battRaw == v && battLow == wantLow && gl.bars == wantBars && !w.lowAfterReset, what);
+    }
+  // the hazard it closes: without it, #70's chgLearned shows LOW at 3.70 V
+  reset(); nextMinute(); battLow = true; cellV = 3.70f; wakeTick();
+  check(battLow, "control: a legacy chgLearned left in place would show LOW at 3.70 V (why it is cleared)");
+}
+
 int main() {
-  bars(); oneReading(); low(); saver(); joe(); restFace();
+  bars(); oneReading(); low(); saver(); joe(); restFace(); migration();
   check(statReads == 0, "GPIO10 is never read, in any scenario");
   std::printf("charge_path_test: %d checks, %d failed\n", checks, fails);
   return fails;
@@ -452,8 +491,9 @@ checks.append(("(wakeMin - vlogWake >= 60 || vlogWake == 0) && cellVolts(v)) {" 
 body = extract("  void drawFaceBody() {") or ""
 checks.append(("lowTick(wakeV, wakeFresh);" in body and body.find("lowTick(wakeV, wakeFresh);") >
                body.find("if (g != RG_GO) { restSleep(); return; }") and
-               "lowAfterReset = restRun != RUN_WAKE;" in body,
-               "drawFaceBody: LOW steps from the rest check's own reading, after it; a reset decides again"))
+               "if (restRun != RUN_WAKE) batteryAfterReset();" in body and
+               body.find("if (restRun != RUN_WAKE) batteryAfterReset();") < body.find("int g = restGuard("),
+               "drawFaceBody: LOW steps from the rest check's own reading, after it; a reset run starts the battery's RTC state afresh, before the check"))
 checks.append(("uint8_t b = profileNow();" in (extract("  uint32_t fetchFloorMin() {") or "") and
                "uint8_t b = profileNow();" in (extract("  uint32_t walletEveryMin() {") or "") and
                sorted(l.strip() for l in code.split("\n")

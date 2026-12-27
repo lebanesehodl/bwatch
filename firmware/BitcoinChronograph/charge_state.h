@@ -9,10 +9,9 @@
 // 100K in series to the TP4054's STAT pin. While the TP4054 charges it pulls
 // its STAT low and the node still reads about 3.3 V; when it finishes, VBUS
 // pulls the node high. HIGH either way, and the ADC saturates on both. So the
-// firmware never reads GPIO10: the cable is in, or it is not. The level on
-// the cable is an estimate (the sketch's batteryPctShown(): where the cell was
-// when the cable went in, plus minutes at a fixed rate, never above ~95%),
-// and only the cell, off the cable, is measured.
+// firmware never reads GPIO10: the cable is in, or it is not. On the cable
+// there is no level at all (the ADC reads the charger's rail): the glyph is
+// the bolt. Only the cell, off the cable, is measured (battery_gauge.h).
 #pragma once
 
 enum { CS_CELL = 0,       // no cable: running on the cell

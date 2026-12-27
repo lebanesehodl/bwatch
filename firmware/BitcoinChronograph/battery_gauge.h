@@ -32,19 +32,21 @@ static inline int battBars(float raw) {
   return 0;
 }
 
-// LOW: the watch is the watch (clock, faces, buttons, the wallet's QR) but
-// the radio stays off on the cell, because a Wi-Fi join is the load that
-// browns a weak cell out. One step per wake that read the cell, never per
-// draw (a wake can draw several times):
+// LOW: the watch runs as Battery Saver until it ends (the sketch's
+// profileNow(): fetches at least an hour apart, the wallet two, LIVE until 65
+// minutes), without touching the wearer's saved profile, which is back as
+// soon as LOW is over (OP, Dec 27). Everything else works as it does under
+// Saver. One step per wake that read the cell, never per draw (a wake can
+// draw several times):
 //   low          RTC: LOW is on
 //   down, up     RTC: consecutive wakes below BATT_LOW_V (while off), and at
 //                or above BATT_LOW_OK_V (while on)
 //   raw          this wake's reading (> 0.5 V; callers skip a wake with none)
-//   afterReset   the first reading of a run that began with a reset. RTC
-//                memory was just reloaded, so LOW and its counts are gone,
-//                and the boot path's radio is next: a reset must not be a
-//                way out of LOW. So a reset run starts LOW at once below
-//                BATT_LOW_OK_V, the level LOW would need to end.
+//   afterReset   the first reading of a run that began with a reset. LOW and
+//                its counts start again with that run (the sketch's
+//                batteryAfterReset()), and a reset must not be a way out of
+//                LOW. So a reset run starts LOW at once below BATT_LOW_OK_V,
+//                the level LOW would need to end.
 // Returns true when LOW changed. USB ends LOW elsewhere (the sketch's
 // chargeState(), the one place that always sees the cable).
 static inline bool battLowStep(bool &low, uint8_t &down, uint8_t &up, float raw,
@@ -64,8 +66,8 @@ static inline bool battLowStep(bool &low, uint8_t &down, uint8_t &up, float raw,
   return true;
 }
 
-// The corner on the cell while LOW. The radio is off, so what the face shows
-// is ageing: the age goes with it once it would read OLD (ageMin and
+// The corner on the cell while LOW. LOW outranks OLD there, so the age goes
+// with it once the face would read OLD (Saver's line: 65 minutes; ageMin and
 // staleAfter in minutes; ageMin < 0 for a face that makes no age claim).
 // At most 7 characters plus the NUL ("LOW 48H").
 static inline void battLowTag(char *out, size_t n, long ageMin, long staleAfter) {

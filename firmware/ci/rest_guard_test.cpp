@@ -597,7 +597,7 @@ static void callSite(const char *ino) {
                   "restRun=why==ESP_RST_DEEPSLEEP?RUN_WAKE"
                   ":why==ESP_RST_BROWNOUT?RUN_BROWNOUT:RUN_BOOT;"
                   "restKept=restRun==RUN_WAKE?(uint8_t)KEPT_NONE:loadRest();"
-                  "lowAfterReset=restRun!=RUN_WAKE;}floatwakeV=-1;boolwakeFresh=false;intg=",
+                  "if(restRun!=RUN_WAKE)batteryAfterReset();}floatwakeV=-1;boolwakeFresh=false;intg=",
           "source: the run and flash's answer are read once per run, only after a reset");
   } else check(false, "source: the once-per-run block is found before the check");
   check(count(s, "restRun = ") == 2 &&

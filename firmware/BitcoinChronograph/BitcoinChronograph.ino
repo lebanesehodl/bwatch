@@ -5604,8 +5604,22 @@ public:
   // (profileNow). Read by the profile, the corner, JOE, About and the rest face.
   bool battLowNow() { return chargeState() == CS_CELL && battLow; }
   // The run began with a reset (drawFaceBody): its first reading decides LOW
-  // again, RTC memory having lost it (battLowStep's afterReset)
+  // again (battLowStep's afterReset)
   bool lowAfterReset = false;
+  // A run that began with a reset: the battery's RTC state starts again here,
+  // before anything reads it. RTC RAM can survive a reflash (the layout guard
+  // above rtcMagic), and the magic stayed 0161 on purpose, so after an update
+  // from #70 these slots still hold #70's values under their old meanings:
+  // battRaw was battFullV, battMin chgFromT, battLow chgLearned, the LOW
+  // counts runStartPct and runProf, restBattShown restHrsShown, restLowWakes
+  // coldLowVolt. None of it is trusted across a reset, whatever wrote it: LOW
+  // and the counts are decided from this run's own reading. Nothing else is
+  // touched (the rest marker, OFFLINE, the schedule keep theirs).
+  void batteryAfterReset() {
+    battRaw = -1.0f; battMin = 0; battLow = false;
+    lowDownWakes = 0; lowUpWakes = 0; restLowWakes = 0; restBattShown = -2;
+    lowAfterReset = true;
+  }
   void lowEnds(const char *why) {
     battLow = false; lowDownWakes = 0; lowUpWakes = 0;
     Serial.printf("[batt] LOW over (%s): the saved profile again\n", why);
@@ -8943,7 +8957,7 @@ public:
         restRun = why == ESP_RST_DEEPSLEEP ? RUN_WAKE
                 : why == ESP_RST_BROWNOUT  ? RUN_BROWNOUT : RUN_BOOT;
         restKept = restRun == RUN_WAKE ? (uint8_t)KEPT_NONE : loadRest();
-        lowAfterReset = restRun != RUN_WAKE;   // LOW went with RTC memory
+        if (restRun != RUN_WAKE) batteryAfterReset();   // its RTC state, afresh
       }
       float wakeV = -1; bool wakeFresh = false;  // the reading, if it took one
       int g = restGuard(resting, restLowWakes, chargeState() != 0,
@@ -11819,9 +11833,10 @@ public:
   }
 
   // Everything that belongs to whoever set this watch up goes: networks,
-  // wallet, lightning, alarms, the cached balance. What stays is about the
-  // board (the learned run lengths), the firmware (boot counters), and the
-  // timezone, which is set for the buyer before sealing.
+  // wallet, lightning, alarms, the cached balance. What stays is the firmware
+  // (boot counters), the timezone, which is set for the buyer before sealing,
+  // and the retired battery model's keys ("bfv", "chgRate", "runH0".."runH2"),
+  // which nothing reads.
   void factoryWipe() {
     Preferences p; p.begin("btcchrono", false);
     for (int i = 0; i < 3; i++) {

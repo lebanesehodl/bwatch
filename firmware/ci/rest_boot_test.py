@@ -151,6 +151,7 @@ struct Watch {
   // RTC memory (a reset builds a new Watch: reloaded)
   uint8_t resting = RESTING_NO, restLowWakes = 0, tempMode = TEMP_OK;
   bool lowAfterReset = false;        // the run's (LOW, battery_gauge.h)
+  int afterResets = 0; void batteryAfterReset() { afterResets++; restLowWakes = 0; lowAfterReset = true; }
   bool paintedDark = false;
   // the run
   bool restRunAsked = false;
@@ -235,8 +236,10 @@ static void resets() {
           for (int cold = 0; cold <= 1; cold++) {
             setFlash(f); sUsb = usb; sVolts = v; sCold = cold; sInterruptPaint = false;
             Watch w;                                       // RTC just reloaded
+            w.restLowWakes = 1;                            // or kept, from #70 (coldLowVolt)
             run(w, ESP_SLEEP_WAKEUP_UNDEFINED, r);
             bool low = v < REST_EMPTY_V;
+            if (w.afterResets != 1) { bad++; std::printf("  reset %s: batteryAfterReset() ran %d times\n", RN[r], w.afterResets); }
             const char *want; bool ok;
             if (f.rests && !usb) {
               want = "held quietly";                       // no paint, buzz, face, write
@@ -288,6 +291,7 @@ static void wakes() {
       for (float v : { 3.29f, 3.90f }) {
         nv = Nvs(); nv.key = true; nv.v = k; sUsb = 0; sVolts = v; sCold = 0;
         Watch w; w.resting = k; run(w, cause, ESP_RST_DEEPSLEEP);
+        check(w.afterResets == 0, "a deep-sleep wake keeps the battery's RTC state (no batteryAfterReset)");
         std::snprintf(what, sizeof what, "%s, resting, cell %.2f V: held quietly, no partial", cn, v);
         check(n.sleeps == 1 && n.libFull + n.libPartial + n.sketchFull + n.sketchPartial == 0 &&
               n.buzzes == 0 && n.paints == 0 && n.carriesOn == 0 && n.writes == 0, what);
