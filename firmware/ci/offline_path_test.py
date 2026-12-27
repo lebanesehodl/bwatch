@@ -232,7 +232,8 @@ methods = "\n".join(body(s) for s in [
     # LOW as Saver (battery_gauge.h): the profile in effect, its tail, and the gate
     "  uint8_t profileNow() {", "  uint8_t profileFor(uint8_t tail) {", "  uint32_t fetchFloorMin() {",
     "  uint32_t walletEveryMin() {", "  long staleAfter() {", "  bool battLowNow() {",
-    "  bool lowFeeOk() {", "  bool lowTipOk() {", "  void lowEnds(const char *why) {", "  void lowTick(float v, bool fresh) {"])
+    "  bool lowFeeOk() {", "  bool lowTipOk() {", "  void lowEnds(const char *why) {", "  void lowTick(float v, bool fresh) {",
+    "  int chargeState() {"])
 methods = re.search(r"  static const int N_SUPMS = \d+;", src).group(0) + "\n" + methods   # the sketch's own
 methods = re.search(r"  enum \{ BATT_LIVE = 0, BATT_BALANCED = 1, BATT_SAVER = 2 \};", src).group(0) + "\n" + \
           re.search(r"  enum \{ LT_FETCH = 1, LT_WALLET = 2, LT_FEE = 4, LT_TIP = 8 \};\n  static const uint8_t LT_SCHED = [^;]*;", src).group(0) + "\n" + methods
@@ -240,6 +241,8 @@ methods = re.search(r"  enum \{ BATT_LIVE = 0, BATT_BALANCED = 1, BATT_SAVER = 2
 _arm = re.search(r"    walletScanArmed = !inWalletScan[^;]*;", src)
 methods += "\n  void armWallet(bool timerWake) {\n" + (_arm.group(0) if _arm else "    walletScanArmed = false; // NOT FOUND") + "\n  }\n"
 static(_arm is not None, "source: the wallet's arming statement is found in drawFaceBody")
+static(seq(code, "int g = restGuard(resting, restLowWakes, chargeState() != 0,", "lowTick(wakeV, wakeFresh);"),
+       "source: a run asks chargeState() (restGuard's argument) before lowTick(): the cable ends LOW first")
 static(re.search(r"  bool fetchWallet\(\) \{(?:\s*//[^\n]*\n)*\s*lowTail &= \(uint8_t\)~LT_WALLET;", src) is not None,
        "source: every wallet sweep ends LOW's wallet tail first (fetchWallet)")
 
@@ -292,7 +295,7 @@ enum { WL_IDLE = 0, WL_CONNECTED = 3, WIFI_OFF = 0, WIFI_STA = 1 };
 enum { M_HGHT, M_MEMP, M_PRICE, M_SATS, M_MCAP, M_FEES, M_SUPL, M_HALV,
        M_WALT, M_FMKT, M_FBSK, M_JOE, NUM_MODES };
 enum { TEMP_OK = 0, TEMP_HOT = 1, TEMP_COLD = 2 };
-enum { UP_BTN_PIN = 0, INPUT = 0, GxEPD_BLACK = 0 };
+enum { UP_BTN_PIN = 0, INPUT = 0, GxEPD_BLACK = 0, USB_DET_PIN = 21 };
 enum { TRACK_NONE = 0, TRACK_RESOLVE = 1, TRACK_ON = 2 };
 #define FETCH_IDLE_MIN 30
 #define ALARM_NEAR_BLOCKS 2
@@ -404,7 +407,7 @@ struct Watch {
   bool lnConfigured() { return false; }
   void savePrefs() { ++saves; }
   void fireEvent(ev_t ev, bool = false) { cards[ev]++; evQueue |= ev; }
-  int chargeState() { return charge; }
+  int digitalRead(int pin) { return pin == USB_DET_PIN && charge == CS_USB ? 1 : 0; }   // GPIO21: the cable
   // the moments' screens: counted as their cards
   const char *curiosity(long h) { return curious.count(h) ? "CURIOUS" : nullptr; }
   void curiosityScreen(long, const char *) {} void supplyScreen(int) {}
@@ -970,6 +973,26 @@ int main() {
     check(!w.battLow && w.cards[EV_FEE] == 0 && w.cards[EV_BLOCK] == 0 &&
           (w.lowTail & (Watch::LT_FEE | Watch::LT_TIP)) == (Watch::LT_FEE | Watch::LT_TIP),
           "LOW held alone, then over: its last wake marked the feeds, nothing cached judged");
+  }
+  // a feed heard in a LOW run frees nothing on the cable in the next run: that run asks
+  // chargeState() first (restGuard), so LOW is over before lowTick() could mark again
+  for (int tip = 0; tip <= 1; tip++) {
+    flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true;
+    w.answersFee = !tip; w.answersTip = tip; w.feeNow = 1; w.tipStep = 1;
+    w.lastFetchMin = w.wakeMin - 100; lowIn(w);
+    wake(w);                                              // a LOW run's fetch: the feed answered
+    bool heard = w.fetches == 1 && (tip ? w.tipHeardRun : w.feeHeardRun);
+    w.feeAlarm = 2; w.feeArmed = true; w.alarmHeight = w.blockHeight;   // alarms set after it
+    w.answersFee = w.answersTip = false;
+    w.charge = CS_USB; ++w.wakeMin; w.pressRun = false; w.tipHeardRun = w.feeHeardRun = false;
+    (void)w.chargeState();                                // the run's order: the cable first
+    w.lowTick(-1.0f, false);                              // on the cable cellNow() reads nothing
+    w.maybeFetch();                                       // Live, not due: no fetch
+    const uint8_t bit = tip ? Watch::LT_TIP : Watch::LT_FEE;
+    std::snprintf(l, sizeof l, "a %s heard in LOW, the cable next run: LOW over, no fetch, nothing judged until a %s",
+                  tip ? "tip" : "fee", tip ? "tip" : "fee");
+    check(heard && !w.battLow && w.fetches == 1 && (w.lowTail & bit) &&
+          w.cards[EV_FEE] == 0 && w.cards[EV_BLOCK] == 0, l);
   }
   // a cached height raises no moment in LOW or after it, until a tip answers
   for (int after = 0; after <= 1; after++) {
