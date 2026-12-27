@@ -270,8 +270,12 @@ int main() {
     for (int i = 0; i < 400; i++) dw += run(w, ESP_RST_POWERON, B0, true, -1).diagW;
     std::snprintf(l, sizeof l, "400 power-on resets: %d writes, then none (count %u)", dw, rec().rstCount);
     check(dw == 15 && rec().rstCount == 15 && rec().rstWhy == ESP_RST_POWERON, l);   // A: tight, not 255
-    check(run(w, ESP_RST_TASK_WDT, B0, true, -1).diagW == 1 && rec().rstWhy == ESP_RST_TASK_WDT,
-          "...a new reason is still written"); }
+    check(run(w, ESP_RST_TASK_WDT, B0, true, -1).diagW == 0 && rec().rstWhy == ESP_RST_POWERON,
+          "...and a new reason writes nothing either: one global stop (A)"); }
+  { wipe(); Watch w; int dw = 0;                       // a loop alternating its reason
+    for (int i = 0; i < 400; i++) dw += run(w, i % 2 ? ESP_RST_PANIC : ESP_RST_POWERON, B0, i % 3 == 0, -1).diagW;
+    std::snprintf(l, sizeof l, "400 resets alternating PANIC and PWRON, cable in and out: %d writes in all", dw);
+    check(dw == 15 && rec().rstCount == 15, l); }
   // no record yet, an unreadable one
   { wipe(); nsThere = false; Watch w; Out a = run(w, DS, TM, false, 3.9f);
     check(a.diagW == 0 && w.diagSt == DS_UNREAD, "a fresh store, an ordinary wake: not even read"); }

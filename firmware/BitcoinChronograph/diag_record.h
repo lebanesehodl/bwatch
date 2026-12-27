@@ -62,14 +62,15 @@ static inline uint8_t diagFrom(DiagRec &d, bool ok, bool notFound, size_t n) {
 }
 
 // A run that began with a reset. True when the record changed (a write is
-// due): the count stops at DIAG_RST_MAX ("x15+"), and from there a reset loop
-// writes only when the reason changes, so it writes at most DIAG_RST_MAX times
-// for one reason (A, Dec 27: tighter than 255).
+// due). One global stop (A, Dec 27): once DIAG_RST_MAX resets are on record
+// ("x15+"), no reset writes again, whatever its reason, so a reset loop
+// writes at most 15 times in all, even one that alternates reasons. The
+// reason shown is then the last one recorded, the 15th.
 #define DIAG_RST_MAX 15
 static inline bool diagNoteReset(DiagRec &d, uint8_t why, uint32_t at) {
-  if (d.rstCount >= DIAG_RST_MAX && d.rstWhy == why) return false;
+  if (d.rstCount >= DIAG_RST_MAX) return false;
   d.rstWhy = why;
-  if (d.rstCount < DIAG_RST_MAX) d.rstCount++;
+  d.rstCount++;
   d.rstAt = at;
   return true;
 }

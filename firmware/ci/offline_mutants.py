@@ -185,9 +185,10 @@ M = [
  ("rest", RST, "  if (resting != RESTING_NO) return RG_HOLD;      // rule 4", "  if (resting != RESTING_NO) { bool f = false; if (readV(f) >= 3.5f) { resting = RESTING_NO; return RG_GO; } return RG_HOLD; }      // rule 4", "B USB only: no rebound exit"),
  # the diagnostics (diag_record.h; diag_path_test.py, diag_record_test.cpp)
  ("diag", DGR, "  if (d.open) return false;\n  diagEnter(d, DR_HELD", "  if (false) return false;\n  diagEnter(d, DR_HELD", "B a held rest never overwrites the entry on record"),
- ("diag", DGR, "  if (d.rstCount >= DIAG_RST_MAX && d.rstWhy == why) return false;", "  if (false && d.rstCount >= DIAG_RST_MAX && d.rstWhy == why) return false;", "B a reset loop's writes stop"),
+ ("diag", DGR, "  if (d.rstCount >= DIAG_RST_MAX) return false;", "  if (false && d.rstCount >= DIAG_RST_MAX) return false;", "B a reset loop's writes stop"),
+ ("diag", DGR, "  if (d.rstCount >= DIAG_RST_MAX) return false;", "  if (d.rstCount >= DIAG_RST_MAX && d.rstWhy == why) return false;", "B one global stop, not one per reason"),
  ("diag", DGR, "#define DIAG_RST_MAX 15", "#define DIAG_RST_MAX 254", "B the reset loop's stop is 15, not 254"),
- ("diag", DGR, "  if (d.rstCount < DIAG_RST_MAX) d.rstCount++;", "", "B every reset counted"),
+ ("diag", DGR, "  d.rstWhy = why;\n  d.rstCount++;", "  d.rstWhy = why;", "B every reset counted"),
  ("diag", INO, "                    : resetRun ? DR_RESET_LOW : DR_TWO_WAKES;", "                    : DR_TWO_WAKES;", "B a reset's low reading is RESET, not 2WAKE"),
  ("diag", INO, "      uint8_t route = resting == RESTING_BROWNOUT ? DR_BROWNOUT", "      uint8_t route = false ? DR_BROWNOUT", "B a brownout's rest is BRWN"),
  ("diag", INO, "                low0, restKept, v, fresh ? cellLo : 0, fresh ? cellHi : 0, rtcNow());\n      due = true;", "                low0, restKept, v, fresh ? cellLo : 0, fresh ? cellHi : 0, rtcNow());", "B a rest's entry is written"),

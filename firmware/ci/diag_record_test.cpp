@@ -35,10 +35,12 @@ int main() {
     check(w1 && w2 && d.rstWhy == 4 && d.rstCount == 2 && d.rstAt == 200, "resets: the last reason, every one counted");
     int writes = 0;
     for (int i = 0; i < 400; i++) writes += diagNoteReset(d, 4, 300 + i);
-    check(DIAG_RST_MAX == 15 && d.rstCount == DIAG_RST_MAX && writes == DIAG_RST_MAX - 2,
-          "a reset loop: counted to 15, then no more writes");
-    check(diagNoteReset(d, 9, 999) && d.rstWhy == 9 && d.rstCount == DIAG_RST_MAX, "...but a new reason is still written");
-    check(!diagNoteReset(d, 9, 1000), "...once"); }
+    check(DIAG_RST_MAX == 15 && d.rstCount == 15 && writes == 13, "a reset loop: counted to 15, then no more writes");
+    check(!diagNoteReset(d, 9, 999) && d.rstWhy == 4 && d.rstCount == 15 && d.rstAt != 999,
+          "...and none for a new reason either: one global stop (A)"); }
+  { DiagRec d = diagFresh(); int writes = 0;          // a loop that alternates its reason
+    for (int i = 0; i < 400; i++) writes += diagNoteReset(d, i % 2 ? 4 : 9, i);
+    check(writes == 15 && d.rstCount == 15, "a loop alternating PANIC and BRWN: 15 writes in all"); }
 
   // rests
   { DiagRec d = diagFresh();
