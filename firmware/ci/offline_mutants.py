@@ -200,7 +200,8 @@ M = [
  ("diag", INO, "    diagSt = e == ESP_OK ? DS_OK : DS_FAILED;", "    diagSt = DS_OK;", "B a failed write says so"),
  ("dunit", DGR, "  if (!ok || n != sizeof(DiagRec) || d.ver != DIAG_VER) { d = diagFresh(); return DS_UNKNOWN; }", "  if (!ok || n != sizeof(DiagRec)) { d = diagFresh(); return DS_UNKNOWN; }", "B another version reads UNKNOWN"),
  ("dunit", DGR, "  if (st == DS_FAILED) { snprintf(out, n, \"DIAG WRITE FAILED\"); return; }", "", "B About says a failed write"),
- ("dunit", DGR, "  if (!(v > 0.5f) || v > 60.0f) return 0;", "  if (!(v > 0.5f)) return 0;", "B an absurd figure is none"),
+ ("dunit", DGR, "  if (!(v > 0.5f) || v > 9.99f) return 0;", "  if (!(v > 0.5f)) return 0;", "B an absurd figure is none"),
+ ("dunit", DGR, "  unsigned c = d.rstCount > DIAG_RST_MAX ? DIAG_RST_MAX : d.rstCount;", "  unsigned c = d.rstCount;", "B a stored count past the stop still reads x15+"),
 ]
 
 

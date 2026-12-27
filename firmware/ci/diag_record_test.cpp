@@ -10,8 +10,9 @@ static void check(bool ok, const char *what) {
   ++checks;
   if (!ok) { ++failed; std::printf("FAIL %s\n", what); }
 }
+// measured with room to spare: a line longer than About's would show here, not be cut
 static std::string line(const DiagRec &d, uint8_t st) {
-  char b[DIAG_LINE_MAX + 1]; diagLine(b, sizeof b, d, st); return b;
+  char b[96]; diagLine(b, sizeof b, d, st); return b;
 }
 
 int main() {
@@ -56,32 +57,34 @@ int main() {
   { DiagRec d = diagFresh();
     diagEnter(d, DR_BROWNOUT, 9, 0, 0, 0, -1.0f, 0, 0, 0);
     check(d.vMed == 0 && d.vLo == 0 && d.vHi == 0, "a brownout entry: no reading, as the check took none"); }
-  check(diagMv(0.4f) == 0 && diagMv(-1.0f) == 0 && diagMv(99.0f) == 0 && diagMv(3.9204f) == 3920,
-        "millivolts: none below 0.5 V or absurd, else rounded");
+  check(diagMv(0.4f) == 0 && diagMv(-1.0f) == 0 && diagMv(99.0f) == 0 && diagMv(10.0f) == 0 &&
+        diagMv(3.9204f) == 3920 && diagMv(9.99f) == 9990, "millivolts: none below 0.5 V or past 9.99, else rounded");
 
   // About's line
   { DiagRec d = diagFresh();
-    check(line(d, DS_NONE) == "RST --  REST --", "nothing yet");
+    check(line(d, DS_NONE) == "BOOT --  REST --", "nothing yet");
     check(line(d, DS_UNKNOWN) == "DIAG UNKNOWN" && line(d, DS_UNREAD) == "DIAG UNKNOWN", "unreadable: UNKNOWN, nothing else");
     check(line(d, DS_FAILED) == "DIAG WRITE FAILED", "a failed write: says so");
     diagNoteReset(d, 4, 1); diagNoteReset(d, 4, 2); diagNoteReset(d, 4, 3);
     diagEnter(d, DR_TWO_WAKES, 8, 4, 1, 0, 3.284f, 3.27f, 3.30f, 9);
-    check(line(d, DS_OK) == "RST PANIC x3  REST 2WAKE 3.28V", "a reset and a rest");
+    check(line(d, DS_OK) == "BOOT PANIC x3  REST 2WAKE 3.28V", "a reset and a rest");
     diagEnter(d, DR_BROWNOUT, 9, 0, 0, 0, -1, 0, 0, 9);
-    check(line(d, DS_OK) == "RST PANIC x3  REST BRWN", "a brownout rest: no figure");
+    check(line(d, DS_OK) == "BOOT PANIC x3  REST BRWN", "a brownout rest: no figure");
     for (int i = 0; i < 40; i++) diagNoteReset(d, 4, 10 + i);
-    check(line(d, DS_OK) == "RST PANIC x15+  REST BRWN", "the count at its stop: x15+"); }
+    check(line(d, DS_OK) == "BOOT PANIC x15+  REST BRWN", "the count at its stop: x15+");
+    diagEnter(d, DR_RESET_LOW, 1, 0, 0, 0, 3.214f, 3.18f, 3.25f, 9); d.rstWhy = 1;
+    check(line(d, DS_OK) == "BOOT PWRON x15+  REST 1LOW 3.21V", "the longest real line: 32"); }
   { size_t worst = 0;                    // every reason, route, count and figure
-    for (int r = 0; r <= 11; r++) for (int ro = 0; ro <= 5; ro++) for (int c : {1, 9, 99, 255})
-      for (float v : {-1.0f, 3.284f, 9.999f}) {
-        DiagRec d = diagFresh(); d.rstWhy = r; d.rstCount = c; d.route = ro; d.vMed = diagMv(v);
+    for (int r = 0; r <= 11; r++) for (int ro = 0; ro <= 5; ro++) for (int c : {1, 9, 14, 15, 99, 255})
+      for (int mv : {0, 3284, 9990, 9999, 65535}) {               // stored values, reachable or not
+        DiagRec d = diagFresh(); d.rstWhy = r; d.rstCount = c; d.route = ro; d.vMed = (uint16_t)mv;
         worst = std::max(worst, line(d, DS_OK).size());
       }
     char w[48]; std::snprintf(w, sizeof w, "every line fits the 6 px font's 33 (longest %u)", (unsigned)worst);
     check(worst <= DIAG_LINE_MAX, w); }
   check(!strcmp(diagResetName(1), "PWRON") && !strcmp(diagResetName(9), "BRWN") && !strcmp(diagResetName(10), "SDIO") &&
         !strcmp(diagResetName(11), "?") && !strcmp(diagWakeName(4), "TIMER") && !strcmp(diagWakeName(0), "BOOT") &&
-        !strcmp(diagRouteName(3), "2WAKE") && !strcmp(diagRouteName(9), "?"),
+        !strcmp(diagRouteName(2), "1LOW") && !strcmp(diagRouteName(3), "2WAKE") && !strcmp(diagRouteName(9), "?"),
         "names: IDF v4.4's reasons and causes, anything else ?");
   std::printf("diag_record_test: %d checks, %d failed\n", checks, failed);
   return failed ? 1 : 0;

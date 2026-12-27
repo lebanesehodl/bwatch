@@ -18,7 +18,7 @@
 // How the last CHARGE TO RESUME began (the check's own cases, rest_guard.h)
 enum { DR_NONE = 0,       // none on record
        DR_BROWNOUT = 1,   // a brownout reset: parked at once, unread
-       DR_RESET_LOW = 2,  // another reset, and its first reading was low
+       DR_RESET_LOW = 2,  // another reset, and its first reading was low (1LOW)
        DR_TWO_WAKES = 3,  // two deep-sleep wakes in a row read low
        DR_HELD = 4 };     // a run that began with a reset held a rest that
                           // had no entry on record: flash said so (a rest
@@ -74,8 +74,10 @@ static inline bool diagNoteReset(DiagRec &d, uint8_t why, uint32_t at) {
   return true;
 }
 
+// The raw ADC figure (battery_gauge.h) never reaches 5 V; anything past 9.99
+// is no reading, and About's figure stays four characters
 static inline uint16_t diagMv(float v) {
-  if (!(v > 0.5f) || v > 60.0f) return 0;
+  if (!(v > 0.5f) || v > 9.99f) return 0;
   return (uint16_t)(v * 1000.0f + 0.5f);
 }
 
@@ -115,23 +117,25 @@ static inline const char *diagWakeName(uint8_t w) {
   return w < sizeof N / sizeof N[0] ? N[w] : "?";
 }
 static inline const char *diagRouteName(uint8_t r) {
-  static const char *N[] = { "--", "BRWN", "RESET", "2WAKE", "HELD" };
+  static const char *N[] = { "--", "BRWN", "1LOW", "2WAKE", "HELD" };   // Voice: not RESET
   return r < sizeof N / sizeof N[0] ? N[r] : "?";
 }
 
-// About's line, in the 6 px font (33 characters): the reset and the rest,
-// e.g. "RST PANIC x3  REST 2WAKE 3.28V". A record that cannot be trusted says
-// so and nothing else.
+// About's line, in the 6 px font (33 characters): the last restart (BOOT,
+// not RST, one letter from REST) and the last rest, e.g. "BOOT PANIC x3
+// REST 2WAKE 3.28V"; a count at its stop reads "x15+" (Voice's copy review).
+// "--" is nothing recorded since this build. A record that cannot be trusted
+// says so and nothing else.
 #define DIAG_LINE_MAX 33
 static inline void diagLine(char *out, size_t n, const DiagRec &d, uint8_t st) {
   if (st == DS_UNKNOWN || st == DS_UNREAD) { snprintf(out, n, "DIAG UNKNOWN"); return; }
   if (st == DS_FAILED) { snprintf(out, n, "DIAG WRITE FAILED"); return; }
-  char r[16], s[18];
-  if (d.rstCount) snprintf(r, sizeof r, "RST %s x%u%s", diagResetName(d.rstWhy), (unsigned)d.rstCount,
-                           d.rstCount >= DIAG_RST_MAX ? "+" : "");
-  else snprintf(r, sizeof r, "RST --");
+  char r[32], s[32];                     // room for any value: the test measures the line
+  unsigned c = d.rstCount > DIAG_RST_MAX ? DIAG_RST_MAX : d.rstCount;
+  if (c) snprintf(r, sizeof r, "BOOT %s x%u%s", diagResetName(d.rstWhy), c, c >= DIAG_RST_MAX ? "+" : "");
+  else snprintf(r, sizeof r, "BOOT --");
   if (d.route == DR_NONE) snprintf(s, sizeof s, "REST --");
-  else if (d.vMed) snprintf(s, sizeof s, "REST %s %.2fV", diagRouteName(d.route), d.vMed / 1000.0);
+  else if (d.vMed && d.vMed <= 9990) snprintf(s, sizeof s, "REST %s %.2fV", diagRouteName(d.route), d.vMed / 1000.0);
   else snprintf(s, sizeof s, "REST %s", diagRouteName(d.route));
   snprintf(out, n, "%s  %s", r, s);
 }
