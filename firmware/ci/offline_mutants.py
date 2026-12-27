@@ -103,7 +103,7 @@ M = [
  ("dock", INO, "    if (feeOk && feeAlarm > 0 && fastFee > 0) {", "    if ((feeOk || true) && feeAlarm > 0 && fastFee > 0) {", "dock: no cached fee judged after a price-only reconnect"),
  ("dock", INO, "    if (tipOk && alarmHeight > 0 && blockHeight > 0", "    if (alarmHeight > 0 && blockHeight > 0", "dock: no cached tip judged (block alarm)"),
  ("path", INO, "    offCatchUp &= (uint8_t)~OFF_CU_TIP;\n", "", "the tip frees the block and confirmation alarms"),
- ("path", INO, "  void offlineFeeHeard() { offCatchUp &= (uint8_t)~OFF_CU_FEE; }", "  void offlineFeeHeard() { }", "the fee answer frees the fee alarm"),
+ ("path", INO, "  void offlineFeeHeard() { feeHeardRun = true; offCatchUp &= (uint8_t)~OFF_CU_FEE; }", "  void offlineFeeHeard() { feeHeardRun = true; }", "the fee answer frees the fee alarm"),
  ("path", INO, "    if (offlineFresh(offCatchUp, OFF_CU_TIP) || blockHeight <= 0) return false;", "    if (blockHeight <= 0) return false;", "the gap closes once, not on every tip"),
  ("path", INO, "    halvEra = blockHeight / 210000L;         // and its halving\n", "", "B: the gap's halving taken as seen"),
  ("dock", INO, "            offlineTipHeard();                  // after OFFLINE: the gap, seen\n", "", "dock: its own tip closes the gap"),
