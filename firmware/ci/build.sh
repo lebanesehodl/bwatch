@@ -203,6 +203,11 @@ python3 "$here/offline_path_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" 
 python3 "$here/offline_dock_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
   "$tmp/offline_dock" "$cxx"
 
+# the automatic startup block (panel reset, FIAT asks, animation, SYNCING)
+# runs once per run: a run that began with a reset can draw many times
+python3 "$here/boot_once_test.py" "$sketch/BitcoinChronograph.ino" "$sketch" \
+  "$tmp/boot_once" "$cxx"
+
 # The commit this builds, stamped into the firmware for About (FW_ID in the
 # sketch) and into the images' names below: the same seven characters.
 commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
