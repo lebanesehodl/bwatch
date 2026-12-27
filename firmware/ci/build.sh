@@ -145,11 +145,11 @@ cc="${CC:-cc}"
   -o "$tmp/moon_test" "$here/moon_test.cpp"
 "$tmp/moon_test"
 
-# And the battery figure on the cell (battery_latch.h): one figure a minute,
-# and a reading taken low after the radio does not stick.
+# And the battery on a V3 (battery_gauge.h): the raw bars at every boundary,
+# LOW's three wakes each way and the reset rule, and the corner's words.
 "$cxx" -std=c++11 -Wall -Wextra -Werror -I"$sketch" \
-  -o "$tmp/battery_latch_test" "$here/battery_latch_test.cpp"
-"$tmp/battery_latch_test"
+  -o "$tmp/battery_gauge_test" "$here/battery_gauge_test.cpp"
+"$tmp/battery_gauge_test"
 
 # And JOE's weather (weather.h): Open-Meteo's own answer read through the
 # pinned ArduinoJson, the answers it must refuse, the HTTP framing, the

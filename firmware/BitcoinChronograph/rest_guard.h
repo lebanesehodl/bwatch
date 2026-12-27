@@ -5,10 +5,15 @@
 #pragma once
 #include <stdint.h>
 
-#define REST_GUARD_API 3       // 3: every rest holds until USB, kept in flash
+#define REST_GUARD_API 4       // 3: every rest holds until USB, kept in flash
                                //    with checked writes, held quietly
+                               // 4: the raw reading (no calibration), and two
+                               //    wakes in a row below it, COLD or not
 
-#define REST_EMPTY_V 3.36f     // a resting cell below this is out of charge
+#define REST_EMPTY_V 3.30f     // raw (battery_gauge.h): below this the cell is
+                               // out of charge. A starting value OP approved
+                               // for testing (Dec 27), not a measured optimum
+#define REST_LOW_WAKES 2       // consecutive wakes below it on a deep-sleep wake
 
 // What `resting` holds (RTC). 1 is what the old bool's true was, so a watch
 // updated mid-rest keeps the same meaning. Flash keeps the same values under
@@ -58,9 +63,11 @@ static inline uint8_t keptFrom(bool opened, bool notFound, bool readOk, uint8_t 
 //               saw a charger and was then unplugged would read as a fresh
 //               reset. Only the next reset can raise it.
 //   kept        keptFrom() of flash, on a run that began with a reset
-//   cold        tempMode == TEMP_COLD
-//   readV()     the calibrated cell voltage, read at most once, and only
-//               when no rest is up
+//   readV(f)    the wake's raw cell reading (the sketch's cellNow(): one a
+//               minute, the cell only), or <= 0.5 for none. Asked at most
+//               once, and only when no rest is up. f is true when this is
+//               the wake's own first reading, which is the one a count of
+//               wakes may count: a wake can draw more than once.
 //   store(v)    write v to flash and commit; true only when both succeeded.
 //               Called at most once per check: when a rest starts (before
 //               the paint) and when USB ends one.
@@ -77,31 +84,33 @@ static inline uint8_t keptFrom(bool opened, bool notFound, bool readOk, uint8_t 
 //   2. USB ends it in flash first. If that write fails the rest goes on in
 //      this run (held, quietly) and the next run tries again: a clear that
 //      did not reach flash would come back after a reset.
-//   3. A rest starts on a reading below REST_EMPTY_V, or on a brownout reset
-//      (the reset is the proof: no reading needed). Flash first, then one
-//      paint. A failed write still rests this run; only a reset can lose it.
+//   3. A rest starts on readings below REST_EMPTY_V (rule 5), or on a
+//      brownout reset (the reset is the proof: no reading needed). Flash
+//      first, then one paint. A failed write still rests this run; only a
+//      reset can lose it.
 //   4. A rest carried over (RTC on a wake, flash after a reset) is held
 //      quietly: no paint, no read, no write. Repainting on every reset is
 //      exactly the heavy load a weak cell cannot carry, and the library's
 //      reset path would add a full refresh and a buzz of its own.
-//   5. COLD. A cold cell sags without being empty, so on a deep-sleep wake
-//      a low reading rests only when the wake before read low too
-//      (coldLowVolt counts them). A true low-voltage boot, a run that began
-//      with a reset, rests on its first low reading: the count went with RTC
-//      memory, and the boot's radio is next. Once a rest is up, cold changes
-//      nothing. The count goes back to 0 on a reading at or above empty, on
-//      a charger and when a rest starts; updateTempMode() also clears it
-//      whenever the case is not COLD.
+//   5. Two wakes. A cell sags under a load and recovers, cold or not, so on
+//      a deep-sleep wake a low reading rests only when REST_LOW_WAKES wakes
+//      in a row read low (lowWakes counts them, once per wake: f). Before
+//      Dec 27 only COLD waited for a second; everything else rested on one.
+//      A run that began with a reset rests on its first low reading: the
+//      count went with RTC memory, and a reset at that level is a reset loop
+//      in the making. A wake with no reading counts nothing either way. The
+//      count goes back to 0 on a reading at or above empty, on a charger and
+//      when a rest starts.
 template <typename ReadV, typename Store>
-static inline int restGuard(uint8_t &resting, uint8_t &coldLowVolt,
+static inline int restGuard(uint8_t &resting, uint8_t &lowWakes,
                             bool onCharger, uint8_t &run, uint8_t kept,
-                            bool cold, ReadV readV, Store store) {
+                            ReadV readV, Store store) {
   uint8_t r = run;
   run = RUN_WAKE;
   if (r != RUN_WAKE && kept != KEPT_NONE)        // the rest RTC memory lost
     resting = kept == KEPT_BROWNOUT ? RESTING_BROWNOUT : RESTING_FLAT;
   if (onCharger) {
-    coldLowVolt = 0;
+    lowWakes = 0;
     if (resting == RESTING_NO) return RG_GO;
     if (!store(RESTING_NO)) return RG_HOLD;       // rule 2
     resting = RESTING_NO;
@@ -110,11 +119,17 @@ static inline int restGuard(uint8_t &resting, uint8_t &coldLowVolt,
   if (resting != RESTING_NO) return RG_HOLD;      // rule 4
   uint8_t enter = RESTING_BROWNOUT;
   if (r != RUN_BROWNOUT) {
-    if (readV() >= REST_EMPTY_V) { coldLowVolt = 0; return RG_GO; }
-    if (cold && r == RUN_WAKE && ++coldLowVolt < 2) return RG_GO;
+    bool fresh = false;
+    float v = readV(fresh);
+    if (!(v > 0.5f)) return RG_GO;                // no reading: nothing to judge
+    if (v >= REST_EMPTY_V) { lowWakes = 0; return RG_GO; }
+    if (r == RUN_WAKE) {                          // rule 5
+      if (fresh && lowWakes < 255) lowWakes++;
+      if (lowWakes < REST_LOW_WAKES) return RG_GO;
+    }
     enter = RESTING_FLAT;
   }
-  coldLowVolt = 0;
+  lowWakes = 0;
   resting = enter;
   store(enter);                                   // rule 3
   return RG_PAINT;

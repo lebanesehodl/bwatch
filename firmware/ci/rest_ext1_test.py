@@ -178,7 +178,8 @@ struct Watch {
   RTCT RTC; Disp display; Tm currentTime, bootTime; Settings settings;
   bool alreadyInMenu = false, USB_PLUGGED_IN = false; long gmtOffset = 0;
   // RTC memory
-  uint8_t resting = RESTING_NO, coldLowVolt = 0, tempMode = TEMP_OK;
+  uint8_t resting = RESTING_NO, restLowWakes = 0, tempMode = TEMP_OK;
+  bool lowAfterReset = false;        // the run's (LOW, battery_gauge.h)
   bool paintedDark = false, shipMode = false;
   int guiState = WATCHFACE_STATE, menuLevel = 0, menuIndex = 0, restState = REST_NONE;
   int evQueue = 0, evShown = 0, dispMode = 0, walletView = 0;
@@ -201,9 +202,11 @@ struct Watch {
   bool usbPresent() { return sUsb; }
   void leaveShipMode(const char *) {} void bootGenesis() {} void firstStartWifi() {}
   void shipSleep() {}
-  void updateTempMode() { tempMode = sCold ? TEMP_COLD : TEMP_OK; if (!sCold) coldLowVolt = 0; }
+  void updateTempMode() { tempMode = sCold ? TEMP_COLD : TEMP_OK; }
   int chargeState() { return sUsb; }
-  float battVoltsTrue() { return sVolts; }
+  // the wake's raw reading: each run is one wake, so its first is fresh
+  float cellNow(bool *f = nullptr) { if (f) *f = !sUsb; return sUsb ? -1.0f : sVolts; }
+  void lowTick(float, bool) {}
   void restingScreen() { n.paints++; displayFull(); }
   void displayFull() { n.sketchFull++; justFull = true; }
   void partialSync() { n.sketchPartial++; }
@@ -300,7 +303,7 @@ int main() {
   //    deep-sleep EXT1 wakes, with RTC memory carried over
   for (int r : reasons)
     for (const FlashCase &f : FC)
-      for (float v : { 3.30f, 3.90f }) {
+      for (float v : { 3.29f, 3.90f }) {
         setFlash(f); sUsb = 0; sVolts = v; sCold = 0; sForce = false; total = Count();
         Watch w;                                         // RTC just reloaded
         wake(w, ESP_SLEEP_WAKEUP_EXT1, r);               // the reset itself
@@ -334,7 +337,7 @@ int main() {
   //    it; the handler must hold anyway
   for (int r : reasons)
     for (const FlashCase &f : FC)
-      for (float v : { 3.30f, 3.90f })
+      for (float v : { 3.29f, 3.90f })
         for (int usb = 0; usb <= 1; usb++) {
           setFlash(f); sUsb = usb; sVolts = v; sCold = 0; total = Count();
           Watch w;                                       // RTC just reloaded

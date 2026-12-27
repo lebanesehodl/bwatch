@@ -189,8 +189,9 @@ static(seq(dl, "blockHeight = h; lastHeightWake = wakeMin;", "offlineTipHeard();
 static(code.count("offlineLeave(false)") == 2 and code.count("offlineLeave(true)") == 1 and "offlineLeave();" not in code,
        "source: the joins (Setup WiFi, the first start) leave with everything owed; the try after its fetch")
 of = body("  void drawOfflineFace(const char *tag, long offAge) {", code)
-static("} else if (chargeState() != 0) offlineTag(l, sizeof l, offAge);" in of and "drawChargeCard" not in of,
-       "source: on the cable the summary keeps OFF in its top row, and draws no charging card")
+static("if (chargeState() != 0 || battLowNow()) offlineTag(l, sizeof l, offAge);" in of and
+       "drawChargeCard" not in of and "hoursLeft" not in of,
+       "source: on the cable or LOW the summary keeps OFF in its top row (no hours), and draws no charging card")
 
 
 static(re.search(r"lastHeightWake = wakeMin;\s*tipAnswers\+\+;", code) is not None,
@@ -203,8 +204,8 @@ _ex = wl.find("if (offline()) { dockOffExit = true; break; }")
 _po = [wl.find(x) for x in ["myConnectWiFi()", "http.begin(", "dockPricePoll()", "fetchAll()", "syncNTP()"]]
 static(_ex >= 0 and all(i >= 0 for i in _po) and _ex < min(_po),
        "source: each dock step asks OFFLINE before any join or poll")
-static("if (!dockOffExit) cableGone();" in dl and "dockOffExit = false;" in dl,
-       "source: the dock's OFFLINE exit keeps the cable's state (no cableGone())")
+static("dockOffExit = false;" in dl and "cableGone" not in code,
+       "source: the dock's exit has no plug-in history left to end (the V3 keeps none)")
 static(all(x not in src for x in ["chargeCardUp", "drawChargeCard", "dockAsked", "CARD_DOCK", "[OPEN DOCK]"]),
        "source: no charging card anywhere (#58), online or OFFLINE: none of its code came back")
 static(code.count("dockedLoop();") == 1 and
@@ -755,7 +756,7 @@ int main() {
   }
 
   // ---- back online, the ordinary behaviour is back ----
-  { flash(OFFLINE_YES); Watch w; w.charge = CS_CHARGING; netThere = true; wifiStatus = WL_IDLE;
+  { flash(OFFLINE_YES); Watch w; w.charge = CS_USB; netThere = true; wifiStatus = WL_IDLE;
     w.answersPrice = true; w.dispMode = M_PRICE;
     check(w.radioBackedOff(), "OFFLINE on the cable: the radio held");
     longUp(w);
@@ -781,7 +782,7 @@ int main() {
     o.walletToggleView(); check(o.walletView == 1 && !o.vigilPending, "OFFLINE: the QR shows, no vigil");
   }
   // ---- on the cable (#58: no card): online the buttons are the faces', OFFLINE the long UP is the try ----
-  { flash(-1); Watch w; w.charge = CS_CHARGING; w.dispMode = M_PRICE; netThere = true; wifiStatus = WL_IDLE;
+  { flash(-1); Watch w; w.charge = CS_USB; w.dispMode = M_PRICE; netThere = true; wifiStatus = WL_IDLE;
     w.answersPrice = true; radioStarts = 0;
     w.pressRun = true; w.upPressed();
     const int nx = w.nextFace(M_PRICE);
@@ -792,7 +793,7 @@ int main() {
           "online on the cable: a long UP is the ordinary fetch-everything (no try, no OFFLINE state)");
     w.dispMode = M_WALT; w.walletView = 0; w.walletToggleView();
     check(w.walletView == 1 && w.vigilPending, "online on the cable: BACK on WAL shows the QR, as on #58");
-    flash(OFFLINE_YES); Watch o; o.charge = CS_CHARGING; o.dispMode = M_PRICE; netThere = true; wifiStatus = WL_IDLE;
+    flash(OFFLINE_YES); Watch o; o.charge = CS_USB; o.dispMode = M_PRICE; netThere = true; wifiStatus = WL_IDLE;
     o.answersPrice = true;
     o.pressRun = true; o.upPressed();
     check(o.dispMode == o.nextFace(M_PRICE) && o.fetches == 0 && !o.offlineTry,
