@@ -625,18 +625,23 @@ footer a{color:var(--ink)}
         USB has cleared the rest. It reads like <span class="mono">BOOT PANIC x3  REST 2WAKE 3.28V</span>.
         It is a diagnostic. It changes nothing the watch does, and it says what happened, not why.</p>
         <p style="margin-top:10px"><b>BOOT</b> is the last restart that was not an ordinary deep-sleep wake,
-        and how many were recorded. <b>PWRON</b> is power applied. <b>EXT</b> is the reset pin. <b>SW</b>
-        is a restart the software asked for. <b>PANIC</b> is a crash. <b>IWDT</b>, <b>TWDT</b> and
-        <b>WDT</b> are watchdogs: code that stalled. <b>BRWN</b> is a brownout: the supply sagged. <b>SDIO</b>
-        and <b>UNKN</b> are rare, and <b>?</b> is anything else. <b>x15+</b> means fifteen or more.
-        The count stops there, and so do the writes for that reason.</p>
+        and how many were recorded. The names are what the chip reports, and some cover more than they
+        say. <b>PWRON</b> is power applied, or power lost so far that the chip started over.
+        <b>BRWN</b> is a milder brownout: the supply sagged. <b>SW</b> is a restart the software
+        asked for. <b>PANIC</b> is a crash. <b>IWDT</b>, <b>TWDT</b> and <b>WDT</b> are watchdogs:
+        code that stalled. <b>UNKN</b> is anything the chip does not name, including the reset a USB
+        flash ends with, and glitches. <b>EXT</b> and <b>SDIO</b> are not expected on this watch. The reset
+        pin reads as PWRON. <b>?</b> is anything else. <b>x15+</b> means fifteen or more. The count
+        stops there, and so do the writes for that reason. Note the line right after flashing as your
+        baseline. A count that has gone up since then is a restart.</p>
         <p style="margin-top:10px"><b>REST</b> is the last time CHARGE TO RESUME began, and how.
         <b>BRWN</b>: a brownout restart, parked with no reading. <b>1LOW</b>: another restart whose
         first reading was low. <b>2WAKE</b>: two low deep-sleep wakes in a row. <b>HELD</b>: a restart
         found a rest already held that had no entry on record. The figure is the raw reading at that
         moment, the converter's figure as in <b>Pwr raw</b>, never a charge. BRWN and HELD show none.</p>
         <p style="margin-top:10px"><b>--</b> means nothing recorded since this build. It does not mean the
-        watch has never restarted: an update from an earlier build starts the record empty.
+        watch has never restarted: an update from an earlier build starts the record empty, and it
+        stays empty only until the first restart, which the flash itself usually is.
         <span class="mono">DIAG UNKNOWN</span> means the record cannot be read or is another version.
         <span class="mono">DIAG WRITE FAILED</span> shows only in the run where a write failed, and not
         after the next deep sleep.</p>
