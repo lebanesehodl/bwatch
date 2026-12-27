@@ -66,12 +66,12 @@ vendored.
 
 | Step | Where |
 |---|---|
-| Charge to full | Plug in. The watch sleeps so the cell fills. On Watchy V3 the charger cannot tell the watch whether it is charging or finished, so the corner reads USB, About reads USB FULL UNKNOWN, and DOCK does not open on its own: go by the clock, and to open DOCK plug in and hold a button until the face has redrawn. |
+| Charge | Plug in. The watch sleeps so the cell fills. The Watchy V3 cannot tell the watch whether it is charging or finished, so the corner reads USB, the glyph shows a bolt, About reads USB CABLE ONLY, and there is no level on the cable: go by the clock, then unplug to read the bars. DOCK does not open on its own; to open it, plug in and hold a button until the face has redrawn. |
 | Out of charge | CHARGE TO RESUME holds until USB through voltage rebound and ordinary restarts with intact, readable settings. Update flash preserves the marker; full flash erases settings. See the manual, chapter 06. |
 | WiFi | MENU → Setup WiFi. Holds three networks — add a phone hotspot as one if you'd like. |
 | Wallet | MENU → Setup Wallet. Paste a **zpub**, never a seed. |
 | Timezone | MENU → Set Timezone. |
-| Battery | Skip on Watchy V3. For a charger that has reported FULL: open About and **hold UP**, and the board learns its own full-charge reading. The V3 never reports FULL. |
+| Battery | Nothing to calibrate. The glyph shows up to three bars from the watch's reading of the cell, with no percentage and no hours. LOW runs the watch as Battery Saver without changing your saved choice. See the manual, chapter 06. |
 
 iPhone hotspots default to 5 GHz; the watch is 2.4 GHz only, so turn on *Maximize
 Compatibility* or it will never see the network.
@@ -109,7 +109,7 @@ subsidy is an integer number of satoshis and halving truncates.
 | This firmware | `firmware/BitcoinChronograph` |
 
 The case ships with its own screws and hex wrench, so nothing else is needed. Flash,
-set WiFi, paste a zpub, calibrate the battery once, and it is the same watch.
+set WiFi, paste a zpub, and it is the same watch.
 
 ## The mark
 

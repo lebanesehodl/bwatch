@@ -406,10 +406,10 @@ footer a{color:var(--ink)}
         <p><b>When they are checked.</b> Only when a fresh Coinbase price in dollars has just
         arrived. An old price, a failed fetch or a price in another currency is never checked.
         On the wrist that means each fetch: about every fifteen minutes on Live, thirty on
-        Balanced, sixty on Saver, and no more often than every forty-five once the watch has
+        Balanced, sixty on Saver or while the battery is LOW, and no more often than every forty-five once the watch has
         been still a while. Routine fetching pauses in rest and night hours, and in the cold, so
         routine checks pause too. A press wakes the watch. Hold UP and it fetches anyway. Docked, a price comes every five
-        minutes, or every minute when the charger reports FULL, which the Watchy V3 cannot.</p>
+        minutes.</p>
         <p>Settings survive deep sleep and an update flash. A full flash erases them, by
         design.</p>
       </div>
@@ -456,9 +456,9 @@ footer a{color:var(--ink)}
     <div class="state"><b>OLD 34M</b><span>The age of the data, in minutes, then hours.</span></div>
     <div class="state"><b>FTCH</b><span>You asked for a refresh and the radio is out.</span></div>
     <div class="state"><b>SCAN</b><span>Walking the wallet's addresses.</span></div>
-    <div class="state"><b>DOCK</b><span>On the charger, with Wi-Fi on. It checks for a block every minute and a price every five. Only a charger reporting FULL speeds that up, and the Watchy V3 cannot report it.</span></div>
-    <div class="state"><b>CHG</b><span>The charger reports it is charging, and the watch sleeps so it fills faster. The Watchy V3 cannot report this, so its corner never reads CHG.</span></div>
-    <div class="state"><b>USB</b><span>A cable is in. On the Watchy V3 that is all it says: the cell may be charging or finished, and the charger cannot tell the watch which. DOCK does not open on its own. To open it, plug in holding a button until the face has redrawn.</span></div>
+    <div class="state"><b>DOCK</b><span>On the charger, with Wi-Fi on, because a button was held while plugging in. It checks for a block every minute and a price every five. It never goes faster: the Watchy V3 cannot tell the watch that the cell is full.</span></div>
+    <div class="state"><b>LOW</b><span>The cell is low. The watch runs as Battery Saver until it recovers. Once the data is stale, its age follows: <span class="mono">LOW 2H</span>.</span></div>
+    <div class="state"><b>USB</b><span>A cable is in. That is all the watch knows: charging or finished, it cannot tell which. DOCK does not open on its own. To open it, plug in holding a button until the face has redrawn.</span></div>
     <div class="state"><b>TRVL</b><span>Nothing on screen is now. See chapter 05.</span></div>
     <div class="state"><b>DEMO</b><span>No data yet. Set up WiFi.</span></div>
   </div>
@@ -537,9 +537,9 @@ footer a{color:var(--ink)}
     <ol class="steps">
       <li><b>Charge it first</b>
         <span>Plug in and leave it. The watch sleeps so the charger's whole output reaches the
-        cell. The corner reads USB. On the Watchy V3 the watch cannot tell charging from finished,
-        so go by the clock. DOCK does not open on its own. To open it, plug in and hold a
-        button until the face has redrawn.</span></li>
+        cell. The corner reads USB. The watch cannot tell charging from finished, and shows no
+        level on the cable, so go by the clock. Unplug it and the bars show the cell. DOCK does not
+        open on its own. To open it, plug in and hold a button until the face has redrawn.</span></li>
       <li><b>MENU → Setup WiFi</b>
         <span>Join the network the watch advertises, then pick yours from the list. It holds
         three networks — add your phone's hotspot as one of them.</span></li>
@@ -548,50 +548,56 @@ footer a{color:var(--ink)}
         want to be paid on the wrist.</span></li>
       <li><b>MENU → Set Timezone</b>
         <span>Pick a city. The clock itself re-anchors to network time every six hours.</span></li>
-      <li><b>Calibrate the battery, once</b>
-        <span>Skip this on a Watchy V3. On a charger that has reported FULL, you open About and
-        hold UP until it buzzes, and the watch learns what full reads on its own board. The V3
-        never reports FULL, and calibrating at an unknown charge teaches it a wrong full.</span></li>
     </ol>
 
     <div>
       <div class="note" style="margin-top:0">
         <div class="eyebrow">On the cable</div>
         <p>With the cable in, the faces, the wallet QR and the buttons work as on battery. The
-        corner reads <b>USB</b> unless a higher state such as FTCH, SCAN, DOCK or TRVL has it, and About
-        says what the charger reports and no more. <b>~58%</b> is an estimate from time on the cable, counted from the last reading
-        taken on battery, and it stops at 95%. <b>58%</b> is a reading from the cell's voltage,
-        taken on battery. <b>--%</b> is no reading. The watch never shows a figure read from
-        the cable.</p>
-        <p style="margin-top:10px"><b>On the Watchy V3, USB means a cable is in.</b> It does not
-        mean the charge is done. The charger's status line reaches the watch through two
-        resistors, one to the cable's 5 V and one to the charger, and the pin reads high both while
-        the cell charges and once it is finished. The watch cannot tell the two apart. About
-        reads <b>USB FULL UNKNOWN</b>, which is the watch saying it does not know. The corner
-        never reads CHG. The estimate above is a count of minutes, not a charger measurement, and
-        it stops at 95%. DOCK never opens on its own. A button held while plugging in is the
-        way to open it.</p>
-        <p style="margin-top:10px">The watch has three more About lines for a charger that can
-        report: <b>USB CHARGING</b>; <b>USB CHECKING</b>, charging reported and then stopped,
-        being confirmed; and <b>USB FULL</b>, finished, when DOCK opens on its own. If such a
-        charger charges again afterwards, the figure can read 100% or fall back to ~95% while
-        it tops up. The Watchy V3 never shows these three.</p>
-        <p style="margin-top:10px">DOCK keeps Wi-Fi on, which can slow charging. A button still
-        held when the watch checks for the dock opens it, whatever the charger says. Unplugged,
-        the battery is read afresh.</p>
+        battery glyph shows a bolt, the corner reads <b>USB</b> unless a higher state such as
+        FTCH, SCAN, DOCK or TRVL has it, and About says <b>USB CABLE ONLY</b>. That is the whole
+        report. The Watchy V3 cannot tell charging from finished: its charger's status line reaches
+        the watch through two resistors, one to the cable's 5 V and one to the charger, and reads
+        high both while the cell charges and once it is done. And on the cable the watch's
+        battery reading sees the charger's supply, not the cell. So it shows no bars, no
+        percentage and no estimate there. Unplug it and the bars come back within a minute.</p>
+        <p style="margin-top:10px">With no button held, the watch declines DOCK and sleeps between
+        minute wakes, so the charger's output goes to the cell. DOCK keeps Wi-Fi on, which can slow
+        charging. A button still held when the watch checks for the dock opens it, with Wi-Fi in
+        modem sleep and the slower polls chapter 04 gives. It never opens on its own.</p>
         <p style="margin-top:10px"><b>JOE keeps its own screen.</b> It never opens DOCK itself,
-        by hand or on its own. While the charger is not reporting, JOE prints <b>USB</b> beside
-        the battery glyph instead of a percentage. The glyph still shows the figure above. While
-        the charger reports charging, JOE shows the <b>~</b> estimate. To dock, leave JOE for an
-        instrument face first.</p>
-        <p style="margin-top:10px">Where a charger does report FULL, it is the charger's word, not a measurement. A weak
-        supply or cable can look the same, so trust it only on a charger and cable you know are good.</p>
+        by hand or on its own. On the cable JOE prints <b>USB</b> beside the glyph, and
+        <b>LOW</b> when the cell is low. Otherwise the bars are the level. To dock, leave JOE for
+        an instrument face first.</p>
+      </div>
+      <div class="note">
+        <div class="eyebrow">The battery</div>
+        <p>On the cell, the glyph shows up to three bars, from the watch's own reading of the
+        cell, taken once a minute and never on the cable. No bars draws an <b>!</b> beside it. If
+        there is no reading this time, the outline stands alone. About says <b>Batt 2 BARS</b>,
+        adds <b>LOW</b> when it applies, and prints the raw reading on the next line.</p>
+        <p style="margin-top:10px">That reading is the converter's figure, not a measured charge.
+        It reads true below about 3.9 V and flattens above, so a full cell does not read 4.2 V.
+        Three bars means near full, and the watch gives no percentage and no hours left. There is
+        nothing to calibrate: it learns nothing from your board. The points where a bar appears are
+        starting values, to be adjusted from readings on the wrist.</p>
+        <p style="margin-top:10px"><b>LOW</b> comes on after the cell reads low on three wakes in
+        a row. It ends after three wakes with the cell recovered, or at once on the cable. While
+        it holds, the watch runs as Battery Saver: scheduled fetches at least sixty minutes apart, wallet
+        sweeps every two hours while WAL is up, LIVE turning OLD at sixty-five minutes. Your saved choice in
+        My Watch › Battery is not changed, and returns when LOW ends. LOW starts no fetch, and its
+        end starts no catch-up one. A long UP, Sync NTP and the setup screens work as under Saver.
+        The Battery screen says <span class="mono">BATTERY LOW: SAVER FOR NOW</span>. After a restart, a
+        low first reading puts LOW on at once. The count of wakes does not survive one.</p>
       </div>
       <div class="note">
         <div class="eyebrow">When the battery runs out</div>
-        <p>When the cell is out of charge, the watch first tries to record that in its flash
-        memory. It then paints <b>CHARGE TO RESUME</b> once, with the last block it saw, if it has one, and
-        sleeps. A reset the chip puts down to a brownout, on the cell, does the same.</p>
+        <p>LOW is the warning. CHARGE TO RESUME is the last resort. When the cell reads empty on
+        two wakes in a row, the watch first tries to record that in its flash memory. It then
+        paints <b>CHARGE TO RESUME</b> once, with the last block it saw, if it has one, and
+        sleeps. After a restart the count is gone, so one empty reading is enough. A reset the
+        chip puts down to a brownout, on the cell, does it with no reading at all. The empty
+        point is below LOW's, and is a starting value too.</p>
         <p style="margin-top:10px">It stays there until a USB cable is in. A better reading
         afterwards does not end it, and neither does a restart. Until then the buttons do
         nothing: no menu, no Wi-Fi, no sync. A restart during the rest repaints and buzzes nothing. The
