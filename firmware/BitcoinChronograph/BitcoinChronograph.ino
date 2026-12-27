@@ -759,7 +759,9 @@ RTC_DATA_ATTR uint8_t  lowUpWakes   = 0;    // LOW: wakes in a row at or above
                                            // BATT_LOW_OK_V (was runProf's slot)
 RTC_DATA_ATTR int16_t  restBattShown = -2;  // the bars and LOW the rest face
                                            // printed (was restHrsShown's slot)
-RTC_DATA_ATTR int8_t   chgFromPct   = -1;   // TOMBSTONE: the cable's estimate
+RTC_DATA_ATTR uint8_t  lowTail      = 0;    // after LOW: which schedulers run
+                                           // as Saver until they next run
+                                           // (LT_*; was chgFromPct's slot)
 RTC_DATA_ATTR uint32_t battMin      = 0;    // RTC minute of battRaw (was
                                            // chgFromT's slot)
 RTC_DATA_ATTR bool     battLow      = false;// LOW is on (battery_gauge.h; was
@@ -2442,7 +2444,9 @@ public:
     // OFFLINE: nothing is due, ever, and nothing counts as a failure; only
     // the one try the wearer asked for goes out
     if (offline() && !offlineTry) due = false;
+    bool fetchTried = false;                   // LOW's fetch tail ends with it
     if (due && (forceFetch || wakeMin >= nextTryWake)) {
+      fetchTried = true;
       // the try: every cached feed is stale now, and this fetch's own
       // answers refresh theirs (offlineFeeHeard, offlineTipHeard)
       if (offline() && offlineTry) offCatchUp = OFF_CU_ALL;
@@ -2509,13 +2513,17 @@ public:
     // (offlineTipHeard), so markMoments() finds none of them; the block
     // birthdays move on quietly then, and while no tip has come since
     markMoments();                 // curiosities, a retarget
-    checkAges(offGapNow || !offlineFresh(offCatchUp, OFF_CU_TIP));
+    // LOW (and its tail): the ages wait for a tip answered in this run, as the
+    // alarms do; nothing is marked, so a milestone reached is shown then
+    if (!lowJudgesFresh() || tipHeardRun)
+      checkAges(offGapNow || !offlineFresh(offCatchUp, OFF_CU_TIP));
     offGapNow = false;
 
     // the milestone: checked where a new height first becomes known; after
     // the curiosities, so it is the one left waiting on the glass
     if (!sawMillion && blockHeight >= 1000000L && !travelActive) millionScreen();
 
+    if (fetchTried) lowTail &= (uint8_t)~LT_FETCH;   // after its judgements
     forceFetch   = false;   // wallet scanning moved to the post-render hook
     fetchPending = false;   // the radio has been out: the corner stops saying
                             // FTCH and goes back to reporting freshness
@@ -2751,6 +2759,7 @@ public:
   // block and confirmation alarms judge this tip; the block birthdays move on
   // quietly (offGapNow, checkAges). True: the gap closed just now.
   bool offlineTipHeard() {
+    tipHeardRun = true;                // this run heard the tip (LOW's alarms)
     if (offlineFresh(offCatchUp, OFF_CU_TIP) || blockHeight <= 0) return false;
     offCatchUp &= (uint8_t)~OFF_CU_TIP;
     bool save = false;
@@ -2785,7 +2794,7 @@ public:
     if (observed) offlineTipHeard();   // after OFFLINE: the gap, seen
   }
   // After OFFLINE, the first fee answer (fetchAll): the fee alarm may judge.
-  void offlineFeeHeard() { offCatchUp &= (uint8_t)~OFF_CU_FEE; }
+  void offlineFeeHeard() { feeHeardRun = true; offCatchUp &= (uint8_t)~OFF_CU_FEE; }
 
   // OFFLINE past the estimate's day: the height is the block last seen, and
   // every projection from it is dated at that block, not now (estHeight,
@@ -3277,6 +3286,7 @@ public:
     // consecutive unused addresses (hard cap 60). A fixed window fails
     // the moment a wallet has history — payments land on address #10
     // while a 10-address sweep stares forever at #0-#9.
+    lowTail &= (uint8_t)~LT_WALLET;   // the sweep LOW's tail waited for
     if (!myConnectWiFi()) return false;
     const int GAP = 5, HARD_CAP = 60;
     uint64_t total = 0;
@@ -3730,20 +3740,30 @@ public:
   // battery pays for. Block alarms keep their own short cadence near the
   // block, and the dock (on USB) is untouched.
   enum { BATT_LIVE = 0, BATT_BALANCED = 1, BATT_SAVER = 2 };
+  enum { LT_FETCH = 1, LT_WALLET = 2 };   // lowTail's bits
   // The profile in effect: the wearer's, except that LOW on the cell runs as
   // Saver (OP, Dec 27). The saved choice (battProfile, NVS "batt") is never
   // touched, so it is back as soon as LOW ends.
   uint8_t profileNow() {
     return battLowNow() ? (uint8_t)BATT_SAVER : battProfile;
   }
+  // After LOW ends on a recovered cell, each scheduler stays on Saver until
+  // it next runs (lowTail, LT_*): the fetch until its next try, the wallet
+  // until its next sweep. So the saved profile's shorter gaps start from a
+  // run, and nothing Saver had not yet made due fires the moment LOW ends
+  // (Bitcoin's review of 0034c2a). Nothing is held back either: a block
+  // alarm's near cadence (maybeFetch) and a long UP go as they would.
+  uint8_t profileFor(uint8_t tail) {
+    return (lowTail & tail) ? (uint8_t)BATT_SAVER : profileNow();
+  }
   uint32_t fetchFloorMin() {
     if (inDocked) return 0;           // on USB: the dock keeps its own pace
-    uint8_t b = profileNow();
+    uint8_t b = profileFor(LT_FETCH);
     return b == BATT_SAVER ? 60 : b == BATT_BALANCED ? 30 : 0;
   }
   uint32_t walletEveryMin() {
     if (inDocked) return WALLET_EVERY_MIN;
-    uint8_t b = profileNow();
+    uint8_t b = profileFor(LT_WALLET);
     return b == BATT_SAVER ? 120 : b == BATT_BALANCED ? 60 : WALLET_EVERY_MIN;
   }
   // When the face stops saying LIVE: a cycle actually missed, so it follows
@@ -5518,7 +5538,7 @@ public:
   int chargeState() {
     pinMode(USB_DET_PIN, INPUT);
     if (digitalRead(USB_DET_PIN) != 1) return CS_CELL;
-    if (battLow) lowEnds("usb");
+    if (battLow || lowTail) lowEnds("usb");
     return CS_USB;
   }
 
@@ -5616,33 +5636,40 @@ public:
   // and the counts are decided from this run's own reading. Nothing else is
   // touched (the rest marker, OFFLINE, the schedule keep theirs).
   void batteryAfterReset() {
-    battRaw = -1.0f; battMin = 0; battLow = false;
+    battRaw = -1.0f; battMin = 0; battLow = false; lowTail = 0;
     lowDownWakes = 0; lowUpWakes = 0; restLowWakes = 0; restBattShown = -2;
     lowAfterReset = true;
   }
   void lowEnds(const char *why) {
-    battLow = false; lowDownWakes = 0; lowUpWakes = 0;
+    battLow = false; lowDownWakes = 0; lowUpWakes = 0; lowTail = 0;
     Serial.printf("[batt] LOW over (%s): the saved profile again\n", why);
   }
+  // LOW, or its fetch tail: every judgement waits for its own feed's answer
+  // in this run (checkAlarms, checkAges). A cached fee or tip can be well
+  // past Saver's hour, and neither a fetch that failed nor a price alone
+  // makes it fresh (Bitcoin's review of 7d777ff).
+  bool lowJudgesFresh() { return battLowNow() || (lowTail & LT_FETCH); }
+  bool tipHeardRun = false, feeHeardRun = false;   // this run: a valid tip, a fee
   // One step a wake, from the wake's own reading (the rest check's, so one
   // reading serves both). Nothing is fetched because LOW starts: Saver's
-  // cadence only stretches the gaps. When it ends on a recovered cell, the
-  // fetch Saver had planned stays where it was (nextTryWake), so the saved
-  // profile's shorter gap does not fire a catch-up at once. USB ends LOW in
-  // chargeState(), with the dock and the cable's own rules after it.
+  // cadence only stretches the gaps. When it ends on a recovered cell, each
+  // scheduler keeps Saver's gap until it next runs (lowTail, profileFor()),
+  // so the saved profile's shorter gap does not fire a catch-up at once.
+  // USB ends LOW and the tail in chargeState(), with the dock and the
+  // cable's own rules after it.
   void lowTick(float v, bool fresh) {
     if (!fresh || !(v > 0.5f)) return;
     bool after = lowAfterReset;
     lowAfterReset = false;
     if (!battLowStep(battLow, lowDownWakes, lowUpWakes, v, after)) return;
     if (battLow) {
+      lowTail = 0;                                     // LOW is Saver itself
       Serial.printf("[batt] LOW at %.3fV raw%s: Saver until it recovers\n",
                     v, after ? " (after a reset)" : "");
     } else {
-      uint32_t saverNext = lastFetchMin + 60;          // Saver's floor
-      if (saverNext > wakeMin && saverNext > nextTryWake) nextTryWake = saverNext;
-      Serial.printf("[batt] LOW over at %.3fV raw: the saved profile, next fetch at +%ld min\n",
-                    v, (long)(nextTryWake > wakeMin ? nextTryWake - wakeMin : 0));
+      lowTail = LT_FETCH | LT_WALLET;                  // Saver until each runs
+      Serial.printf("[batt] LOW over at %.3fV raw: the saved profile from each "
+                    "scheduler's next run\n", v);
     }
   }
 
@@ -6795,7 +6822,7 @@ public:
     battMin = 0; battRaw = -1.0f; battLow = false; lowDownWakes = 0; lowUpWakes = 0;
     restBattShown = -2;
     // the retired model's slots (tombstones): written here, read nowhere
-    chgFromPct = -1; runStartT = 0; shownBattPct = -1; battWin = BattWinTomb{};
+    lowTail = 0; runStartT = 0; shownBattPct = -1; battWin = BattWinTomb{};
     for (int i = 0; i < 3; i++) runH[i] = 0;
     usbSeenWake = 0; chgSeenOn = false;
     cleanNext = false; paintedDark = false; facePartials = 0;
@@ -12749,10 +12776,13 @@ public:
   // block and confirmations a fresh tip, the fee a fresh fee. A price alone
   // validates neither (the price alerts judge only the answer itself:
   // priceObserved). Online nothing is owed and all three judge as ever.
+  // LOW and its fetch tail (lowJudgesFresh): each judges only its own feed
+  // answered in this run, a fresh price releasing neither.
   bool checkAlarms() {
     bool fired = false;
-    const bool tipOk = offlineFresh(offCatchUp, OFF_CU_TIP);
-    const bool feeOk = offlineFresh(offCatchUp, OFF_CU_FEE);
+    const bool lowFresh = lowJudgesFresh();
+    const bool tipOk = offlineFresh(offCatchUp, OFF_CU_TIP) && (!lowFresh || tipHeardRun);
+    const bool feeOk = offlineFresh(offCatchUp, OFF_CU_FEE) && (!lowFresh || feeHeardRun);
     if (tipOk && alarmHeight > 0 && blockHeight > 0 && blockHeight >= alarmHeight) {
       evBlockH = alarmHeight;
       alarmHeight = 0;                   // a block alarm rings once

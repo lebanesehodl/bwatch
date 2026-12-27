@@ -61,7 +61,7 @@ names = ["  int chargeState() {", "  static float median5(float *s) {", "  float
          "  bool battLowNow() {", "  void lowEnds(const char *why) {",
          "  void lowTick(float v, bool fresh) {", "  void drawBattery(int x, int y, bool mark = true) {",
          "  int16_t restBattNow() {", "  void batteryAfterReset() {", "  uint8_t profileNow() {",
-         "  uint32_t fetchFloorMin() {",
+         "  uint8_t profileFor(uint8_t tail) {", "  bool lowJudgesFresh() {", "  uint32_t fetchFloorMin() {",
          "  uint32_t walletEveryMin() {", "  long staleAfter() {"]
 got = {n: extract(n) for n in names}
 missing = [n.strip() for n, b in got.items() if b is None]
@@ -76,7 +76,9 @@ _a = src.index("    drawBattery(16, 160", _j)
 _b = src.index("    drawWalker(80, 156);", _a)
 methods += "\n  // JOE's battery word, from drawJoeFace()\n  void joeBattery() {\n" + src[_a:_b] + "  }\n"
 # the profile enum and the lowAfterReset member, as the sketch has them
-methods = "  enum { BATT_LIVE = 0, BATT_BALANCED = 1, BATT_SAVER = 2 };\n  bool lowAfterReset = false;\n" + methods
+methods = ("  enum { BATT_LIVE = 0, BATT_BALANCED = 1, BATT_SAVER = 2 };\n" +
+           re.search(r"  enum \{ LT_FETCH = 1, LT_WALLET = 2 \};", src).group(0) + "\n" +
+           "  bool lowAfterReset = false;\n" + methods)
 
 pre = r'''
 #include <cmath>
@@ -137,7 +139,7 @@ struct DisplayT {
 // RTC memory
 static bool battLow; static uint8_t lowDownWakes, lowUpWakes;
 static float battRaw; static uint32_t battMin;
-static uint8_t restLowWakes; static int16_t restBattShown;
+static uint8_t restLowWakes; static int16_t restBattShown; static uint8_t lowTail;
 static float minVoltSeen; static uint32_t minVoltWake; static uint8_t minVoltFlags;
 static uint32_t wakeMin, lastFetchMin, nextTryWake;
 static bool travelActive, forceFetch, fetchPending;
@@ -164,7 +166,7 @@ static void check(bool ok, const char *what) {
 }
 static W w;
 static void reset() {
-  battLow = false; lowDownWakes = 0; lowUpWakes = 0; battRaw = -1; battMin = 0;
+  battLow = false; lowDownWakes = 0; lowUpWakes = 0; battRaw = -1; battMin = 0; lowTail = 0;
   minVoltSeen = 9.9f; minVoltWake = 0; minVoltFlags = 0;
   wakeMin = 1000; lastFetchMin = 1000; nextTryWake = 0;
   travelActive = false; forceFetch = false; fetchPending = false; battProfile = 0;
@@ -325,6 +327,7 @@ static void low() {
   check(statReads == 0, "GPIO10 never read by LOW");
 }
 
+static const uint8_t Watch_LT_FETCH = W::LT_FETCH, Watch_LT_WALLET = W::LT_WALLET;
 static void saver() {
   char what[160];
   for (uint8_t p : { 0, 1, 2 }) {
@@ -337,30 +340,30 @@ static void saver() {
     check(battLow && f1 == 60 && w1 == 120 && s1 == 65 && w.profileNow() == 2, what);
     snprintf(what, sizeof what, "profile %u, LOW: the saved choice untouched (%u)", p, battProfile);
     check(battProfile == p, what);
-    // recovered: the saved profile again
-    lastFetchMin = wakeMin;                         // Saver's last fetch, just now
+    // recovered: each scheduler on Saver until it next runs, the saved profile after
     cellV = 3.60f;
     for (int i = 0; i < 3; i++) { nextMinute(); wakeTick(); }
     uint32_t f2 = w.fetchFloorMin(), w2 = w.walletEveryMin(); long s2 = w.staleAfter();
-    snprintf(what, sizeof what, "profile %u, LOW over: its own floor %u, wallet %u, stale %ld again",
+    snprintf(what, sizeof what, "profile %u, LOW over: Saver's 60 / 120 / 65 until each runs (got %u, %u, %ld)",
              p, f2, w2, s2);
-    check(!battLow && f2 == f0 && w2 == w0 && s2 == s0 && w.profileNow() == p, what);
-    // no catch-up: the fetch Saver planned (its last + 60) is kept
-    snprintf(what, sizeof what, "profile %u, LOW over: the next fetch stays at Saver's +60 (nextTryWake %u, last %u)",
-             p, nextTryWake, lastFetchMin);
-    check(nextTryWake == lastFetchMin + 60 && !forceFetch && !fetchPending, what);
+    check(!battLow && lowTail == (Watch_LT_FETCH | Watch_LT_WALLET) && f2 == 60 && w2 == 120 && s2 == 65 &&
+          w.profileNow() == p && w.lowJudgesFresh(), what);
+    check(nextTryWake == 0 && !forceFetch && !fetchPending, "LOW over: nothing held back, nothing asked for");
+    lowTail &= (uint8_t)~Watch_LT_FETCH;            // the fetch ran (maybeFetch)
+    snprintf(what, sizeof what, "profile %u, the tail's fetch: its own floor %u and stale %ld again, the wallet still 120",
+             p, w.fetchFloorMin(), w.staleAfter());
+    check(w.fetchFloorMin() == f0 && w.staleAfter() == s0 && w.walletEveryMin() == 120 && !w.lowJudgesFresh(), what);
+    lowTail &= (uint8_t)~Watch_LT_WALLET;           // the sweep ran (fetchWallet)
+    check(w.walletEveryMin() == w0, "the tail's sweep: its own wallet gap again");
   }
-  // recovered long after Saver's last fetch: nothing to hold back
-  reset(); battLow = true; lastFetchMin = 100; wakeMin = 1000; cellV = 3.60f;
+  // LOW starting during a tail: LOW is Saver itself, the tail is dropped
+  reset(); lowTail = 3; cellV = 3.30f;
   for (int i = 0; i < 3; i++) { nextMinute(); wakeTick(); }
-  check(!battLow && nextTryWake == 0, "LOW over, Saver's fetch already due: no hold (the schedule decides)");
-  // a backoff already later than Saver's plan is not shortened
-  reset(); battLow = true; lastFetchMin = 1000; nextTryWake = 1100; cellV = 3.60f;
-  for (int i = 0; i < 3; i++) { nextMinute(); wakeTick(); }
-  check(nextTryWake == 1100, "LOW over: a later backoff stays");
-  // on the cable: the dock's pace and the saved profile
-  reset(); battProfile = 0; battLow = true; usbIn = true;
-  check(w.profileNow() == 0 && w.fetchFloorMin() == 0, "on the cable LOW is over: the saved profile");
+  check(battLow && lowTail == 0, "LOW during a tail: the tail dropped (LOW is Saver)");
+  // on the cable: LOW and its tail over, the dock's pace and the saved profile
+  reset(); battProfile = 0; battLow = true; lowTail = 3; usbIn = true;
+  check(w.profileNow() == 0 && w.fetchFloorMin() == 0 && w.walletEveryMin() == WALLET_EVERY_MIN && lowTail == 0 &&
+        !w.lowJudgesFresh(), "on the cable LOW and its tail are over: the saved profile");
   w.inDocked = true;
   check(w.fetchFloorMin() == 0 && w.walletEveryMin() == WALLET_EVERY_MIN, "docked: the dock's own pace");
 }
@@ -406,21 +409,21 @@ static void restFace() {
 static void migration() {
   char what[200];
   struct Legacy { const char *name; float bfv; uint32_t chgFromT; bool chgLearned; uint8_t runStartPct, runProf;
-                  int16_t restHrs; uint8_t coldLow; };
+                  int16_t restHrs; uint8_t coldLow, chgFromPct; };
   const Legacy L[] = {
-    { "calibrated, on the cable, learned",  3.92f, 1797580800u - 600, true,  87, 2, 40, 1 },
-    { "uncalibrated, off the cable",        4.20f, 0,                  false, 255, 0, -2, 0 },  // runStartPct -1
-    { "the minute key colliding",           3.92f, 1797580800u / 60,   true,  2,  2, 12, 1 },  // chgFromT == a minute
+    { "calibrated, on the cable, learned",  3.92f, 1797580800u - 600, true,  87, 2, 40, 1, 40 },
+    { "uncalibrated, off the cable",        4.20f, 0,                  false, 255, 0, -2, 0, 255 },  // the -1s
+    { "the minute key colliding",           3.92f, 1797580800u / 60,   true,  2,  2, 12, 1, 3 },   // chgFromT == a minute
   };
   for (const Legacy &g : L)
     for (float v : { 3.70f, 3.45f, 3.20f }) {
       reset(); nextMinute();
       battRaw = g.bfv; battMin = g.chgFromT == 1797580800u / 60 ? nowS / 60 : g.chgFromT;
       battLow = g.chgLearned; lowDownWakes = g.runStartPct; lowUpWakes = g.runProf;
-      restBattShown = g.restHrs; restLowWakes = g.coldLow;
+      restBattShown = g.restHrs; restLowWakes = g.coldLow; lowTail = g.chgFromPct;
       cellV = v;
       w.batteryAfterReset();
-      bool clean = battRaw < 0 && battMin == 0 && !battLow && lowDownWakes == 0 && lowUpWakes == 0 &&
+      bool clean = battRaw < 0 && battMin == 0 && !battLow && lowDownWakes == 0 && lowUpWakes == 0 && lowTail == 0 &&
                    restLowWakes == 0 && restBattShown == -2 && w.lowAfterReset;
       wakeTick();                                       // the reset run's first draw
       Glyph gl = glyph();
@@ -475,7 +478,7 @@ checks.append(('"bfv"' not in code and '"chgRate"' not in code and '"runH' not i
                "heldFor(UP_BTN_PIN, 900)" not in about,
                "flash: no bfv, chgRate or runH key read or written, no hold-UP gesture in About"))
 # the tombstones: declared (the RTC layout stays 0161), only ever assigned
-for t in ("chgSeenOn", "usbSeenWake", "runH", "runStartT", "chgFromPct", "shownBattPct", "battWin"):
+for t in ("chgSeenOn", "usbSeenWake", "runH", "runStartT", "shownBattPct", "battWin"):
     uses = [m.start() for m in re.finditer(r"\b" + t + r"\b", code)]
     reads = []
     for u in uses:
@@ -506,8 +509,8 @@ checks.append(("lowTick(wakeV, wakeFresh);" in body and body.find("lowTick(wakeV
                "if (restRun != RUN_WAKE) batteryAfterReset();" in body and
                body.find("if (restRun != RUN_WAKE) batteryAfterReset();") < body.find("int g = restGuard("),
                "drawFaceBody: LOW steps from the rest check's own reading, after it; a reset run starts the battery's RTC state afresh, before the check"))
-checks.append(("uint8_t b = profileNow();" in (extract("  uint32_t fetchFloorMin() {") or "") and
-               "uint8_t b = profileNow();" in (extract("  uint32_t walletEveryMin() {") or "") and
+checks.append(("uint8_t b = profileFor(LT_FETCH);" in (extract("  uint32_t fetchFloorMin() {") or "") and
+               "uint8_t b = profileFor(LT_WALLET);" in (extract("  uint32_t walletEveryMin() {") or "") and
                sorted(l.strip() for l in code.split("\n")
                       if re.search(r"\bbattProfile\s*=(?!=)", l) and "RTC_DATA_ATTR" not in l) ==
                sorted(['battProfile = p.getUChar("batt", 0);', 'if (battProfile > 2) battProfile = 0;',

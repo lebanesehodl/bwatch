@@ -228,8 +228,20 @@ methods = "\n".join(body(s) for s in [
     "  bool checkAlarms() {", "  bool markMoments() {", "  void checkAges(bool quiet = false) {",
     "  long estHeight() {", "  int estBlocksAhead() {", "  float blocksForward(long minutes) {",
     "  long heightStaleMinutes() {", "  long supMsLeft(int i) {", "  long supMsHeight(int i) {",
-    "  int supMsAt(long h) {", "  double supplyBTC(long h) {", "  double supplyCapBTC() {"])
+    "  int supMsAt(long h) {", "  double supplyBTC(long h) {", "  double supplyCapBTC() {",
+    # LOW as Saver (battery_gauge.h): the profile in effect, its tail, and the gate
+    "  uint8_t profileNow() {", "  uint8_t profileFor(uint8_t tail) {", "  uint32_t fetchFloorMin() {",
+    "  uint32_t walletEveryMin() {", "  long staleAfter() {", "  bool battLowNow() {",
+    "  bool lowJudgesFresh() {", "  void lowEnds(const char *why) {", "  void lowTick(float v, bool fresh) {"])
 methods = re.search(r"  static const int N_SUPMS = \d+;", src).group(0) + "\n" + methods   # the sketch's own
+methods = re.search(r"  enum \{ BATT_LIVE = 0, BATT_BALANCED = 1, BATT_SAVER = 2 \};", src).group(0) + "\n" + \
+          re.search(r"  enum \{ LT_FETCH = 1, LT_WALLET = 2 \};", src).group(0) + "\n" + methods
+# the wallet's arming, from drawFaceBody unchanged
+_arm = re.search(r"    walletScanArmed = !inWalletScan[^;]*;", src)
+methods += "\n  void armWallet(bool timerWake) {\n" + (_arm.group(0) if _arm else "    walletScanArmed = false; // NOT FOUND") + "\n  }\n"
+static(_arm is not None, "source: the wallet's arming statement is found in drawFaceBody")
+static(re.search(r"  bool fetchWallet\(\) \{(?:\s*//[^\n]*\n)*\s*lowTail &= \(uint8_t\)~LT_WALLET;", src) is not None,
+       "source: every wallet sweep ends LOW's wallet tail first (fetchWallet)")
 
 cpp = r'''
 #include <cstdint>
@@ -241,6 +253,9 @@ cpp = r'''
 #include "offline_mode.h"
 #include "charge_state.h"
 #include "event_queue.h"
+#include "battery_gauge.h"
+#define STALE_AFTER_MIN 20
+#define WALLET_EVERY_MIN 30
 typedef int esp_err_t; typedef uint32_t nvs_handle_t;
 enum { ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_NVS_NOT_FOUND = 0x1102, ESP_ERR_NVS_INVALID_HANDLE = 0x1107 };
 enum { NVS_READONLY, NVS_READWRITE };
@@ -334,6 +349,10 @@ struct Watch {
   long long trackSats = 0, evConfSats = 0;
   char trackTxid[65] = "", lastDoneTx[9] = "";
   int charge = CS_CELL;
+  // LOW (battery_gauge.h): RTC, and the run's answers
+  uint8_t battProfile = 0, lowDownWakes = 0, lowUpWakes = 0, lowTail = 0;
+  bool battLow = false, lowAfterReset = false, tipHeardRun = false, feeHeardRun = false;
+  bool inWalletScan = false, walletDwell = false, haveWallet = true;
   uint32_t pplMile[MAX_PEOPLE + 1] = {}; uint32_t pplBirth[MAX_PEOPLE] = {}; char pplName[MAX_PEOPLE][9] = {};
   int8_t evAgeWho = -1; uint32_t evAgeN = 0;
   long long watchAgeNow = 0;
@@ -367,11 +386,11 @@ struct Watch {
         else if (era > halvEra) { halvEra = era; halvPending = true; } } }
     return answersPrice;
   }
-  bool fetchWallet() { ++sweeps; if (!myConnectWiFi()) return false; return answersWallet; }
+  bool fetchWallet() { lowTail &= (uint8_t)~LT_WALLET;          // the sketch's first line (source-checked)
+    ++sweeps; if (!myConnectWiFi()) return false; return answersWallet; }
   bool walletConfigured() { return walletSet; }
   bool watchIsIdle() { return false; }
-  uint32_t fetchEveryMin() { return 15; } uint32_t fetchFloorMin() { return 0; }
-  long staleAfter() { return 20; }
+  uint32_t fetchEveryMin() { return 15; }
   bool faceShown(int m) { return m != M_FMKT && m != M_FBSK; }   // the default cycle
   void noteOpened() {}
   bool portalCheck(WiFiClient &) { ++probes; return false; }
@@ -382,7 +401,6 @@ struct Watch {
   void buzz(int, int) { ++buzzes; }
   void leaveFace(int to) { dispMode = to; ++faceSteps; }
   int nextFace(int f) { return (f + 1) % NUM_MODES; }
-  uint32_t walletEveryMin() { return 30; }
   bool lnConfigured() { return false; }
   void savePrefs() { ++saves; }
   void fireEvent(ev_t ev, bool = false) { cards[ev]++; evQueue |= ev; }
@@ -410,11 +428,15 @@ static void check(bool ok, const char *what) {
 }
 static void flash(int v) { nvs.clear(); nsExists = true; if (v >= 0) nvs[OFFLINE_KEY] = (uint8_t)v; }
 // a minute wake: the clock, then the draw's fetch
-static void wake(Watch &w) { ++w.wakeMin; w.pressRun = false; w.maybeFetch(); }
+static void wake(Watch &w) { ++w.wakeMin; w.pressRun = false; w.tipHeardRun = w.feeHeardRun = false; w.maybeFetch(); }
 // a reset: RTC memory back to its initial values, flash kept
 static void reset(Watch &w) { Watch n; n.wakeMin = 0; n.lastFetchMin = 0; n.lastHeightWake = 0;
   n.haveData = false; n.blockHeight = 0; w = n; }
-static void longUp(Watch &w) { w.pressRun = true; w.longUp = true; w.upPressed(); w.longUp = false; w.maybeFetch(); }
+static void longUp(Watch &w) { w.tipHeardRun = w.feeHeardRun = false;
+  w.pressRun = true; w.longUp = true; w.upPressed(); w.longUp = false; w.maybeFetch(); }
+// LOW in and out through the sketch's own lowTick(), one fresh reading a wake
+static void lowIn(Watch &w)  { for (int i = 0; i < 3; i++) w.lowTick(3.30f, true); }
+static void lowOut(Watch &w) { for (int i = 0; i < 3; i++) w.lowTick(3.60f, true); }
 static int cardsAll(Watch &w) { int n = 0; for (auto &c : w.cards) n += c.second; return n; }
 
 int main() {
@@ -825,6 +847,104 @@ int main() {
     check(!w.offline(), "a heard try whose clear fails: online for this run (the wearer asked)");
     commitErr = ESP_OK; reset(w);
     check(w.offline(), "...and the next reset reads OFFLINE again, which the face says");
+  }
+
+  // ---- LOW as Saver (battery_gauge.h), through the real maybeFetch, checkAlarms and arming ----
+  // (Bitcoin's reviews of 0034c2a and 7d777ff)
+  { flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true;
+    w.lastFetchMin = w.wakeMin; lowIn(w);
+    check(w.battLow && w.fetchFloorMin() == 60 && w.walletEveryMin() == 120 && w.staleAfter() == 65 && w.battProfile == 0,
+          "LOW: Saver's 60 / 120 / 65, the saved Live untouched");
+    int f0 = w.fetches;
+    for (int m = 0; m < 59; m++) wake(w);
+    int f1 = w.fetches; wake(w);
+    check(f1 == f0 && w.fetches == f0 + 1, "LOW: no fetch for 59 min, the 60th fetches (Saver's floor; entry asked for none)");
+    longUp(w);
+    check(w.fetches == f0 + 2, "LOW: a long UP still fetches at once");
+  }
+  // 1. a block alarm near: the 3-minute poll before and after recovery, not held to +60
+  { flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true;
+    w.alarmHeight = w.blockHeight + 2; w.lastFetchMin = w.wakeMin; lowIn(w);
+    int f0 = w.fetches;
+    for (int m = 0; m < ALARM_NEAR_EVERY; m++) wake(w);
+    check(w.fetches == f0 + 1, "LOW, a block alarm near: polled at its own cadence");
+    lowOut(w);
+    check(!w.battLow && (w.lowTail & Watch::LT_FETCH) && (w.lowTail & Watch::LT_WALLET), "LOW over: both schedulers on Saver's tail");
+    int f1 = w.fetches;
+    for (int m = 0; m < ALARM_NEAR_EVERY; m++) wake(w);
+    std::snprintf(l, sizeof l, "LOW over, a block alarm near: the next poll at +%d, not held to +60 (%d fetches)",
+                  ALARM_NEAR_EVERY, w.fetches - f1);
+    check(w.fetches == f1 + 1, l);
+    check(!(w.lowTail & Watch::LT_FETCH) && w.fetchFloorMin() == 0, "the tail's fetch tried: the saved Live floor again");
+  }
+  // the tail without an alarm: Saver's next fetch, then Live's cadence
+  { flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true;
+    w.lastFetchMin = w.wakeMin; lowIn(w); lowOut(w);
+    int f0 = w.fetches;
+    for (int m = 0; m < 59; m++) wake(w);
+    int f1 = w.fetches; wake(w);
+    check(f1 == f0 && w.fetches == f0 + 1, "LOW over: no catch-up, the fetch Saver planned (+60)");
+    int f2 = w.fetches;
+    for (int m = 0; m < 15; m++) wake(w);
+    check(w.fetches == f2 + 1 && w.lowTail == Watch::LT_WALLET, "then Live's own 15 min again; the wallet's tail waits for its sweep");
+  }
+  // 2. the wallet: 70 minutes old is not due under Saver, and stays so when LOW ends
+  { flash(-1); Watch w; w.dispMode = M_WALT; w.lastWalletMin = w.wakeMin - 70; lowIn(w);
+    w.armWallet(true); bool inLow = w.walletScanArmed;
+    lowOut(w); w.armWallet(true); bool atOut = w.walletScanArmed;
+    w.wakeMin = w.lastWalletMin + 119; w.armWallet(true); bool at119 = w.walletScanArmed;
+    w.wakeMin = w.lastWalletMin + 120; w.armWallet(true); bool at120 = w.walletScanArmed;
+    check(!inLow && !atOut && !at119 && at120, "the wallet: not due at 70 min in LOW or when it ends; due at Saver's 120");
+    w.fetchWallet(); w.lastWalletMin = w.wakeMin;
+    check(w.walletEveryMin() == WALLET_EVERY_MIN && !(w.lowTail & Watch::LT_WALLET), "after the tail's sweep: Live's 30 min again");
+  }
+  // 3. alarms judge only their own feed's answer in this run (LOW and its tail)
+  struct A3 { const char *name; bool backoff, net, price, fee, tip; float feeNow; bool wantFee, wantBlock; };
+  const A3 cases[] = {
+    {"no fetch (a backoff pending)",         true,  true,  true,  true,  true,  1, false, false},
+    {"a failed fetch",                       false, false, false, false, false, 1, false, false},
+    {"a price only",                         false, true,  true,  false, false, 1, false, false},
+    {"a fee answered",                       false, true,  true,  true,  false, 1, true,  false},
+    {"a tip answered",                       false, true,  true,  false, true,  1, false, true},
+  };
+  for (int tail = 0; tail <= 1; tail++)
+    for (const A3 &c : cases) {
+      flash(-1); Watch w; netThere = c.net; wifiStatus = WL_IDLE;
+      w.answersPrice = c.price; w.answersFee = c.fee; w.answersTip = c.tip; w.feeNow = c.feeNow;
+      w.fastFee = 1; w.feeAlarm = 2; w.feeArmed = true;                   // a cached fee under the alarm
+      w.alarmHeight = w.blockHeight; w.tipStep = 1;                       // a cached tip at the alarm
+      w.trackState = TRACK_ON; w.trackHeight = w.blockHeight - 1; w.trackShown = 0;   // and a confirmation
+      w.lastFetchMin = w.wakeMin - 100;                                   // 100 min old: due
+      lowIn(w); if (tail) lowOut(w);
+      if (c.backoff) { w.failCount = 1; w.nextTryWake = w.wakeMin + 30; }
+      wake(w);
+      bool fee = w.cards[EV_FEE] > 0, block = w.cards[EV_BLOCK] > 0, conf = w.cards[EV_CONF] > 0;
+      std::snprintf(l, sizeof l, "%s, %s: fee alarm %s, block alarm and confirmation %s (got %d/%d/%d)",
+                    tail ? "LOW's tail" : "LOW", c.name, c.wantFee ? "fires" : "quiet",
+                    c.wantBlock ? "fire" : "quiet", fee, block, conf);
+      check(fee == c.wantFee && block == c.wantBlock && conf == c.wantBlock, l);
+    }
+  // the ages wait for a tip in LOW, and are not lost
+  { flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true; w.answersTip = false;
+    w.pplMile[WATCH_WHO] = 100000; w.watchAgeNow = 200000;                // a milestone reached
+    w.lastFetchMin = w.wakeMin - 100; lowIn(w);
+    wake(w);
+    bool quiet = w.cards[EV_AGE] == 0 && w.pplMile[WATCH_WHO] == 100000;
+    w.answersTip = true; w.lastFetchMin = w.wakeMin - 100; wake(w);
+    check(quiet && w.cards[EV_AGE] == 1, "LOW: the watch's age waits for a tip, then shows (not marked away)");
+  }
+  // OFFLINE keeps its own rules whatever LOW does
+  { flash(OFFLINE_YES); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true;
+    w.lastFetchMin = w.wakeMin - 200; lowIn(w); radioStarts = 0;
+    for (int m = 0; m < 120; m++) wake(w);
+    lowOut(w); for (int m = 0; m < 120; m++) wake(w);
+    check(w.fetches == 0 && radioStarts == 0 && w.offline(), "OFFLINE with LOW, then recovered: no radio, still OFFLINE");
+  }
+  // control: online, not LOW, a fresh fee fires as ever
+  { flash(-1); Watch w; netThere = true; wifiStatus = WL_IDLE; w.answersPrice = true; w.answersFee = true; w.feeNow = 1;
+    w.feeAlarm = 2; w.feeArmed = true; w.lastFetchMin = w.wakeMin - 100;
+    wake(w);
+    check(w.cards[EV_FEE] == 1, "control: not LOW, a fee answer under the alarm fires as ever");
   }
 
   std::printf("offline_path_test: %d checks, %d failed\n", checks, failed);
