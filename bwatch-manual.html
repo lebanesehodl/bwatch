@@ -589,9 +589,11 @@ footer a{color:var(--ink)}
         ends, fetches and wallet sweeps each keep Saver's gap until they next run, then follow
         your choice, so nothing fires the moment LOW ends. A block alarm close to its block, and a
         long UP, are never held back. Sync NTP and the setup screens work as under Saver.</p>
-        <p style="margin-top:10px">While LOW, and until the first fetch after it, an alarm rings only on data that fetch
-        brought back: a fee alarm on a fee, a block alarm or confirmation on a block height. A
-        failed fetch, or a price alone, rings none.</p>
+        <p style="margin-top:10px">While LOW, and after it until each feed answers, nothing is judged on cached data. A
+        fee alarm waits for a fee, however many fetches that takes. A block alarm, a
+        confirmation, a block curiosity, an age card and the million-block screen wait for a block
+        height at or above the one the watch holds. A failed fetch, or a price alone, releases
+        none of them. The cable ends LOW but not this wait.</p>
         <p style="margin-top:10px">The Battery screen says <span class="mono">BATTERY LOW: SAVER FOR NOW</span>.
         After a restart, a low first reading puts LOW on at once. The count of wakes does not survive one.</p>
       </div>
